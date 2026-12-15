@@ -1,25 +1,46 @@
 # Gridlock Bay — Traffic Escape Puzzle
 
-A polished, dependency-free traffic-jam puzzle game for desktop and mobile. Tap cars to send them down their lane: clear the road, pick up passengers in dispatch order, and keep the combo alive.
+A polished, dependency-free traffic-jam puzzle game for desktop and mobile. Tap cars to send them down their lane: clear the road, pick up waiting passengers in dispatch order, and keep the combo alive.
 
 **Play:** https://siddiqisulaiman70.github.io/gridlock-bay/
+
+## The loop
+
+- Passengers wait at the **ferry stop** at the top of the screen — each one wears the colour of the vehicle they need.
+- Cars sit in the parking lot with an arrow showing their exit lane. Tap a car when its road is clear and it drives out.
+- Only the **front colour** boards. A matching car picks up passengers, a wrong colour leaves empty and breaks the combo.
+- Every vehicle has a **seat limit** — a ride can never carry more people than it has seats.
+
+## New rules
+
+| Rule | What it does |
+| --- | --- |
+| **Seat limit** | Compact cars take 2, vans 3, buses 4, double-deckers 6. A group can need two vehicles of the right colour. |
+| **Partial boarding** | A big car may only take part of a waiting group — the rest keep waiting for another car of that colour. |
+| **VIP traveller** | Marked with a gold star. Only boards a vehicle with **4+ seats**, so the bus must be saved for them. |
+| **Rusty car** | Needs two taps: the first jump-starts the engine, the second drives it out. |
+| **Locked car** | The badge shows how many cars must leave before it unlocks. |
+| **Gold car** | Wildcard — boards passengers of any colour, VIPs included. |
+| **Full load** | A vehicle that leaves with every seat taken pays an extra bonus. |
+
+## Boosters
+
+- **Undo** — reverts the last action (3 free per level, then 40 coins).
+- **Crane** (120) — tows a blocking car away.
+- **Repaint** (90) — repaints a car to the colour that is boarding now.
+- **Seats** (85) — fits two extra seats to a chosen vehicle.
+- **Swap** (65) — trades the colours of two vehicles.
 
 ## Features
 
 - **80 handcrafted levels** across 8 themed districts, each with its own palette, skyline and weather.
-- **Dispatch queue** — only the next color group boards. Send the wrong car and it leaves empty.
-- **Special vehicles** — rusty cars need two taps, locked cars wait for N departures, gold cars are wildcards, trucks carry four passengers.
-- **Boosters** — free undos, crane (tow any car) and repaint (match the next color).
-- **3-star scoring**, combo multipliers, perfect-clear bonuses, daily coins and saved progress.
+- **3-star scoring** (board everyone / 60% / clear the lot), combo multipliers, perfect-dispatch bonus, daily coins and saved progress.
 - **Zero dependencies** — plain HTML, CSS and Canvas 2D. No build step, no external assets.
 - Fully playable with mouse or touch; responsive portrait and landscape layouts.
 
 ## Controls
 
 - **Click / tap** a car to send it out.
-- **Undo** reverts the last action (3 free per level, then 40 coins).
-- **Crane** tows a blocking car away for 120 coins.
-- **Repaint** changes a car to the next dispatch color for 90 coins.
 - **Esc** pauses; **Ctrl/Cmd+Z** undoes.
 
 ## Local development
