@@ -276,15 +276,13 @@ function setCanvas(cv, c2d, vw, vh, v) {
 }
 
 function computeLayout(w, h) {
-  const topBand = clamp(h * .105, 20, 62);
-  const botBand = clamp(h * .04, 8, 24);
-  const sidePad = clamp(w * .036, 7, 36);
-  let cell = Math.min((w - sidePad * 2) / GRID_W, (h - topBand - botBand) / GRID_H);
-  cell = Math.max(13, Math.floor(cell * 2) / 2);
-  const bw = cell * GRID_W, bh = cell * GRID_H;
-  const x = (w - bw) / 2;
-  const y = topBand + Math.max(0, (h - topBand - botBand - bh) / 2);
-  return { x, y, cell, w: bw, h: bh, topBand, side: x, bottom: h - (y + bh) };
+  const bb = setupCamera(w, h);
+  const cell = Math.max(10, CAM.pxUnit);
+  return {
+    x: bb.minX, y: bb.minY, w: bb.maxX - bb.minX, h: bb.maxY - bb.minY,
+    cell, topBand: Math.max(0, bb.minY), side: Math.max(0, bb.minX),
+    bottom: Math.max(0, h - bb.maxY), horizon: CAM.boardTop,
+  };
 }
 
 function resizeAll() {
@@ -449,7 +447,7 @@ function drawFactory(c, x, baseY, s, color) {
 
 function drawSkylineScene(c, W, H, lay, t, rnd) {
   const th = THEMES[t];
-  const horizon = lay ? lay.y + lay.h * .06 : H * .54;
+  const horizon = lay ? (lay.horizon != null ? lay.horizon : lay.y + lay.h * .06) : H * .54;
   const night = !!th.moon;
   if (night) {
     for (let i = 0; i < 60; i++) {
@@ -560,91 +558,69 @@ function drawSkylineScene(c, W, H, lay, t, rnd) {
 function drawLot(c, lay, t) {
   if (!lay) return;
   const th = THEMES[t];
-  const pad = Math.max(5, lay.cell * .14);
-  const x = lay.x - pad, y = lay.y - pad, w = lay.w + pad * 2, h = lay.h + pad * 2;
-  // sidewalk / curb
-  c.save();
-  c.shadowColor = 'rgba(0,0,0,.4)'; c.shadowBlur = 22; c.shadowOffsetY = 8;
-  roundRect(c, x, y, w, h, pad * 1.6);
-  c.fillStyle = t === 3 ? '#dbe8ee' : t === 4 ? '#b8a17f' : t === 6 ? '#5b4a44' : t === 2 ? '#34394d' : '#c8c3b4';
-  c.fill();
-  c.restore();
-  // curb highlight
-  roundRect(c, x, y, w, h, pad * 1.6);
-  c.strokeStyle = 'rgba(255,255,255,.18)'; c.lineWidth = 1.5; c.stroke();
-  // asphalt
-  const inner = Math.max(2, pad * .62);
-  const ax = lay.x, ay = lay.y, aw = lay.w, ah = lay.h;
-  const g = c.createLinearGradient(ax, ay, ax + aw * .25, ay + ah);
-  g.addColorStop(0, th.lot); g.addColorStop(.55, shade(th.lot, -8)); g.addColorStop(1, th.lot2);
-  roundRect(c, ax, ay, aw, ah, Math.max(6, pad));
-  c.fillStyle = g; c.fill();
-  c.save(); c.clip();
-  const rnd = mulberry32(hashStr('lot' + t + lay.cell));
-  // asphalt texture
-  for (let i = 0; i < 260; i++) {
-    c.fillStyle = rnd() > .5 ? 'rgba(255,255,255,.035)' : 'rgba(0,0,0,.04)';
-    c.fillRect(ax + rnd() * aw, ay + rnd() * ah, rnd() * 3 + 1, 1);
-  }
-  // cracks
-  c.strokeStyle = 'rgba(0,0,0,.16)'; c.lineWidth = 1;
-  for (let i = 0; i < 4; i++) {
-    const cx = ax + rnd() * aw, cy = ay + rnd() * ah;
-    c.beginPath(); c.moveTo(cx, cy);
-    c.quadraticCurveTo(cx + rnd() * 30, cy + rnd() * 24, cx + rnd() * 40, cy + rnd() * 32);
-    c.stroke();
-  }
-  // parking bay corner marks
-  c.strokeStyle = 'rgba(255,255,255,.105)'; c.lineWidth = 1;
-  for (let gy = 0; gy < GRID_H; gy++) {
-    for (let gx = 0; gx < GRID_W; gx++) {
-      const px = ax + gx * lay.cell + 1, py = ay + gy * lay.cell + 1;
-      const m = Math.min(7, lay.cell * .16);
-      c.beginPath(); c.moveTo(px, py + m); c.lineTo(px, py); c.lineTo(px + m, py); c.stroke();
-      c.beginPath(); c.moveTo(px + lay.cell - m, py + lay.cell); c.lineTo(px + lay.cell, py + lay.cell); c.lineTo(px + lay.cell, py + lay.cell - m); c.stroke();
-    }
-  }
-  // center lane cross
-  c.strokeStyle = 'rgba(255,220,140,.2)'; c.lineWidth = 2; c.setLineDash([8, 9]);
-  c.beginPath(); c.moveTo(ax + lay.cell * 3.5, ay + 4); c.lineTo(ax + lay.cell * 3.5, ay + ah - 4); c.stroke();
-  c.setLineDash([]);
-  // corner light pools
-  for (const [gx, gy] of [[0,0],[1,0],[0,1],[1,1]]) {
-    const gx2 = ax + (gx ? aw : 0), gy2 = ay + (gy ? ah : 0);
-    const gr = c.createRadialGradient(gx2, gy2, 0, gx2, gy2, lay.cell * 2.4);
-    gr.addColorStop(0, hexA(th.accent, .13)); gr.addColorStop(1, 'rgba(0,0,0,0)');
-    c.fillStyle = gr; c.fillRect(gx2 - lay.cell * 2.4, gy2 - lay.cell * 2.4, lay.cell * 4.8, lay.cell * 4.8);
-  }
-  c.restore();
-  // rim
-  roundRect(c, ax, ay, aw, ah, Math.max(6, pad));
-  c.strokeStyle = 'rgba(255,255,255,.12)'; c.lineWidth = 1; c.stroke();
+  const hw = GRID_W / 2, hh = GRID_H / 2, pad = LOT_PAD;
+  const curb = t === 3 ? '#dbe8ee' : t === 4 ? '#b8a17f' : t === 6 ? '#5b4a44' : t === 2 ? '#34394d' : '#c8c3b4';
 
-  // props outside the lot
-  const margin = lay.x;
-  if (margin > 42) {
-    // little kiosk
+  /* raised pier slab */
+  c.save();
+  c.shadowColor = 'rgba(0,0,0,.45)'; c.shadowBlur = 26; c.shadowOffsetY = 12;
+  drawGround(c, -hw - pad, -hh - pad, hw + pad, hh + pad, -.06, curb);
+  c.restore();
+
+  /* asphalt deck */
+  const quad = groundQuad(-hw, -hh, hw, hh, 0);
+  if (quad && !quad.some(p => !p)) {
+    const g = c.createLinearGradient(quad[0].x, quad[0].y, quad[3].x, quad[3].y);
+    g.addColorStop(0, shade(th.lot, 16));
+    g.addColorStop(.5, th.lot);
+    g.addColorStop(1, th.lot2);
+    fillPoly(c, quad, g);
+    const rnd = mulberry32(hashStr('lot3d' + t + Math.round(CAM.pxUnit * 10)));
     c.save();
-    const kx = lay.x - margin * .8, ky = lay.y + 26;
-    c.fillStyle = 'rgba(22,36,42,.85)'; roundRect(c, kx, ky, 22, 26, 4); c.fill();
-    c.fillStyle = hexA(th.accent, .45); c.fillRect(kx + 3, ky + 4, 16, 4);
-    c.fillStyle = 'rgba(255,255,255,.18)'; c.fillRect(kx + 3, ky + 11, 16, 10);
+    fillPath(c, quad); c.clip();
+    for (let i = 0; i < 300; i++) {
+      const u = rnd(), v = rnd();
+      const p = quad[0];
+      const top = { x: p.x + (quad[1].x - p.x) * u, y: p.y + (quad[1].y - p.y) * u };
+      const bot = { x: p.x + (quad[3].x - p.x) * u, y: p.y + (quad[3].y - p.y) * u };
+      const x = top.x + (bot.x - top.x) * v, y = top.y + (bot.y - top.y) * v;
+      c.fillStyle = rnd() > .5 ? 'rgba(255,255,255,.05)' : 'rgba(0,0,0,.07)';
+      c.fillRect(x, y, rnd() * 2.6 + .8, 1);
+    }
     c.restore();
   }
-  // cones
-  if (margin > 18) {
-    for (const [cx, cy] of [[x + w + 4, y + h + 4], [x - 4, y + h + 4]]) {
-      c.save(); c.translate(cx, cy);
-      c.fillStyle = '#e8763d'; c.beginPath(); c.moveTo(0, -10); c.lineTo(6, 2); c.lineTo(-6, 2); c.fill();
-      c.fillStyle = '#fff'; c.fillRect(-5, -3, 10, 2); c.restore();
-    }
+
+  /* kerb rim */
+  drawGround(c, -hw - pad, -hh - pad, hw + pad, hh + pad, -.05, null, 'rgba(255,255,255,.16)', 1.4);
+
+  /* painted bays */
+  drawBayMarks(c, .075);
+
+  /* exit gates */
+  const gy0 = -hh - pad * .52, gy1 = hh + pad * .52;
+  c.save();
+  for (let gx = 0; gx < GRID_W; gx++) {
+    const x = worldCellX(gx);
+    fillPoly(c, groundArrow(x, gy0, 0, -1, .3, -.04), 'rgba(255,255,255,.2)');
+    fillPoly(c, groundArrow(x, gy1, 0, 1, .3, -.04), 'rgba(255,255,255,.2)');
   }
-  // "P" sign top-left
-  if (lay.x > 26) {
-    c.save(); c.translate(lay.x - 18, lay.y - 12);
-    c.fillStyle = '#223a4a'; c.fillRect(-1.5, 0, 3, 30);
-    c.fillStyle = '#1d64a0'; roundRect(c, -12, -12, 24, 24, 5); c.fill();
-    c.fillStyle = '#fff'; c.font = '900 15px Arial'; c.textAlign = 'center'; c.fillText('P', 0, 6);
+  for (let gy = 0; gy < GRID_H; gy++) {
+    const z = worldCellZ(gy);
+    fillPoly(c, groundArrow(-hw - pad * .52, z, -1, 0, .3, -.04), 'rgba(255,255,255,.2)');
+    fillPoly(c, groundArrow(hw + pad * .52, z, 1, 0, .3, -.04), 'rgba(255,255,255,.2)');
+  }
+  c.restore();
+
+  /* parking sign */
+  const sx = -hw - pad * .52, sz = -hh - pad * .52;
+  drawBox3D(c, sx, sz, .1, .1, -.04, .82, CAR_AXIS[0], '#2a3f4c');
+  drawBox3D(c, sx, sz, .13, .46, .82, 1.24, CAR_AXIS[0], '#1d64a0', { topColor: '#2f86c4' });
+  const sp = projectWorld(sx, 1.03, sz);
+  if (sp) {
+    c.save();
+    c.fillStyle = '#fff'; c.font = `900 ${Math.max(10, CAM.pxUnit * .24)}px Arial`;
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText('P', sp.x, sp.y);
     c.restore();
   }
 }
@@ -745,13 +721,324 @@ function buildTitleBg() {
   haze.addColorStop(0, 'rgba(255,190,120,.1)'); haze.addColorStop(1, 'rgba(255,120,80,0)');
   c.fillStyle = haze; c.fillRect(0, 0, W, H);
 }
-/* ---------------- cars & effects ---------------- */
-function carPal(car) { return car.gold ? GOLD_COLOR : CAR_COLORS[car.color] || CAR_COLORS[0]; }
-function carCenter(car) {
+/* =========================================================================
+   3D ENGINE — perspective camera, world→screen projection, low-poly boxes
+   World: x right, z depth (towards the viewer), y up. One grid cell = 1 unit.
+   ========================================================================= */
+const CAM = {
+  pitch: .95, yaw: 0, dist: 16, fov: .74,
+  ex: 0, ey: 0, ez: 0, tx: 0, ty: 0, tz: 0,
+  fx: 0, fy: -1, fz: 0, rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0,
+  focal: 600, cx: 0, cy: 0, pxUnit: 40, boardTop: 0,
+};
+const LIGHT = (() => { const v = [-.42, .86, .30]; const l = Math.hypot(...v); return v.map(n => n / l); })();
+const CAR_AXIS = [
+  { lx: 0, lz: -1, wx: 1, wz: 0 },   // 0 · up    (far)
+  { lx: 1, lz: 0, wx: 0, wz: 1 },    // 1 · right
+  { lx: 0, lz: 1, wx: -1, wz: 0 },   // 2 · down  (near)
+  { lx: -1, lz: 0, wx: 0, wz: -1 },  // 3 · left
+];
+const LOT_PAD = .55;          // sidewalk margin around the parking grid
+
+function camUpdateBasis() {
+  const cp = Math.cos(CAM.pitch), sp = Math.sin(CAM.pitch);
+  const cyw = Math.cos(CAM.yaw), syw = Math.sin(CAM.yaw);
+  CAM.ex = CAM.tx + CAM.dist * syw * cp;
+  CAM.ey = CAM.ty + CAM.dist * sp;
+  CAM.ez = CAM.tz + CAM.dist * cyw * cp;
+  let fx = CAM.tx - CAM.ex, fy = CAM.ty - CAM.ey, fz = CAM.tz - CAM.ez;
+  const fl = Math.hypot(fx, fy, fz) || 1; fx /= fl; fy /= fl; fz /= fl;
+  let rx = -fz, ry = 0, rz = fx;
+  const rl = Math.hypot(rx, ry, rz) || 1; rx /= rl; ry /= rl; rz /= rl;
+  const ux = ry * fz - rz * fy, uy = rz * fx - rx * fz, uz = rx * fy - ry * fx;
+  CAM.fx = fx; CAM.fy = fy; CAM.fz = fz;
+  CAM.rx = rx; CAM.ry = ry; CAM.rz = rz;
+  CAM.ux = ux; CAM.uy = uy; CAM.uz = uz;
+}
+
+function projectWorld(x, y, z) {
+  const dx = x - CAM.ex, dy = y - CAM.ey, dz = z - CAM.ez;
+  const vz = dx * CAM.fx + dy * CAM.fy + dz * CAM.fz;
+  if (vz < .08) return null;
+  const vx = dx * CAM.rx + dy * CAM.ry + dz * CAM.rz;
+  const vy = dx * CAM.ux + dy * CAM.uy + dz * CAM.uz;
+  const s = CAM.focal / vz;
+  return { x: CAM.cx + vx * s, y: CAM.cy - vy * s, s, depth: vz };
+}
+
+function boardBounds() {
+  let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+  for (const sx of [-GRID_W / 2, GRID_W / 2]) {
+    for (const sz of [-GRID_H / 2, GRID_H / 2]) {
+      for (const sy of [0, .9]) {
+        const p = projectWorld(sx, sy, sz);
+        if (!p) continue;
+        if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+      }
+    }
+  }
+  return { minX, maxX, minY, maxY };
+}
+
+/* Fit the whole parking grid inside the stage, then re-centre it. */
+function setupCamera(w, h) {
+  const aspect = w / Math.max(1, h);
+  // narrow (portrait) screens get a steeper, more top-down camera
+  const t = clamp((aspect - .55) / 1.05, 0, 1);
+  CAM.pitch = 1.22 - .56 * t;
+  CAM.fov = .58;
+  CAM.tx = 0; CAM.ty = 0; CAM.tz = 0;
+  const mTop = h * .07, mBot = h * .04, mSide = clamp(w * .04, 8, 30);
+  const availW = Math.max(60, w - mSide * 2), availH = Math.max(60, h - mTop - mBot);
+  let dist = 16;
+  for (let it = 0; it < 14; it++) {
+    CAM.dist = dist;
+    camUpdateBasis();
+    CAM.focal = (h * .5) / Math.tan(CAM.fov / 2);
+    CAM.cx = w / 2; CAM.cy = h / 2;
+    const bb = boardBounds();
+    const bw = Math.max(1, bb.maxX - bb.minX), bh = Math.max(1, bb.maxY - bb.minY);
+    const sc = Math.min(availW / bw, availH / bh);
+    if (Math.abs(sc - 1) < .006) break;
+    dist *= (1 / sc) * .985;
+  }
+  CAM.dist = dist;
+  camUpdateBasis();
+  CAM.focal = (h * .5) / Math.tan(CAM.fov / 2);
+  CAM.cx = w / 2; CAM.cy = h / 2;
+  const bb = boardBounds();
+  CAM.cx += (w / 2) - (bb.minX + bb.maxX) / 2;
+  CAM.cy += (mTop + availH / 2) - (bb.minY + bb.maxY) / 2;
+  const centre = projectWorld(0, 0, 0);
+  CAM.pxUnit = centre ? CAM.focal / centre.depth : 40;
+  const far = projectWorld(0, 0, -(GRID_H / 2 + LOT_PAD));
+  CAM.boardTop = far ? far.y : 0;
+  return boardBounds();
+}
+
+/* ---------- world helpers ---------- */
+function worldCellX(gx) { return gx - (GRID_W - 1) / 2; }
+function worldCellZ(gy) { return gy - (GRID_H - 1) / 2; }
+function carWorld(car) {
   const horiz = car.dir === 1 || car.dir === 3;
-  const cx = layout.x + (car.x + (horiz ? car.len / 2 : .5)) * layout.cell;
-  const cy = layout.y + (car.y + (horiz ? .5 : car.len / 2)) * layout.cell;
-  return { cx, cy };
+  const gx = horiz ? car.x + (car.len - 1) / 2 : car.x;
+  const gy = horiz ? car.y : car.y + (car.len - 1) / 2;
+  return { x: worldCellX(gx), z: worldCellZ(gy) };
+}
+function mixHex(hex, target, k) {
+  const a = parseInt(hex.slice(1), 16), b = parseInt(target.slice(1), 16);
+  const r = Math.round(((a >> 16) & 255) + (((b >> 16) & 255) - ((a >> 16) & 255)) * k);
+  const g = Math.round(((a >> 8) & 255) + (((b >> 8) & 255) - ((a >> 8) & 255)) * k);
+  const bl = Math.round((a & 255) + ((b & 255) - (a & 255)) * k);
+  return '#' + ((1 << 24) + (r << 16) + (g << 8) + bl).toString(16).slice(1);
+}
+function shadeNormal(hex, nx, ny, nz, base = 0) {
+  const d = Math.max(0, nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2]);
+  const k = clamp(.55 + d * .55 + base, 0, 1.25);
+  return mixHex(hex, k > 1 ? '#ffffff' : '#000000', Math.abs(k - 1));
+}
+function fillPath(c, pts) {
+  if (!pts || pts.length < 3) return false;
+  c.beginPath();
+  c.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x, pts[i].y);
+  c.closePath();
+  return true;
+}
+function fillPoly(c, pts, fill, stroke = null, lw = 1) {
+  if (!pts || pts.length < 3 || pts.some(p => !p)) return false;
+  c.beginPath();
+  c.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) c.lineTo(pts[i].x, pts[i].y);
+  c.closePath();
+  if (fill) { c.fillStyle = fill; c.fill(); }
+  if (stroke) { c.strokeStyle = stroke; c.lineWidth = lw; c.stroke(); }
+  return true;
+}
+function pointInPoly(px, py, pts) {
+  if (!pts || pts.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i].x, yi = pts[i].y, xj = pts[j].x, yj = pts[j].y;
+    if ((yi > py) !== (yj > py) && px < (xj - xi) * (py - yi) / ((yj - yi) || 1e-6) + xi) inside = !inside;
+  }
+  return inside;
+}
+function convexHull(pts) {
+  const p = pts.filter(Boolean).slice().sort((a, b) => (a.x - b.x) || (a.y - b.y));
+  if (p.length < 3) return p;
+  const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower = [];
+  for (const q of p) { while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0) lower.pop(); lower.push(q); }
+  const upper = [];
+  for (let i = p.length - 1; i >= 0; i--) { const q = p[i]; while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 0) upper.pop(); upper.push(q); }
+  lower.pop(); upper.pop();
+  return lower.concat(upper);
+}
+
+/* ---------- box geometry ---------- */
+function boxPoints(cx, cz, len, wid, y0, y1, ax) {
+  const hx = len / 2, hz = wid / 2;
+  const P = {};
+  for (const k of [0, 1]) {
+    for (const i of [-1, 1]) {
+      for (const j of [-1, 1]) {
+        P[`${k}${i > 0 ? 1 : 0}${j > 0 ? 1 : 0}`] = {
+          x: cx + ax.lx * i * hx + ax.wx * j * hz,
+          y: k ? y1 : y0,
+          z: cz + ax.lz * i * hx + ax.wz * j * hz,
+        };
+      }
+    }
+  }
+  return P;
+}
+function boxFaces(P, ax) {
+  return [
+    { key: 'top', pts: [P['100'], P['110'], P['111'], P['101']], n: [0, 1, 0] },
+    { key: 'sideP', pts: [P['001'], P['011'], P['111'], P['101']], n: [ax.wx, 0, ax.wz] },
+    { key: 'sideN', pts: [P['000'], P['010'], P['110'], P['100']], n: [-ax.wx, 0, -ax.wz] },
+    { key: 'front', pts: [P['010'], P['011'], P['111'], P['110']], n: [ax.lx, 0, ax.lz] },
+    { key: 'back', pts: [P['000'], P['001'], P['101'], P['100']], n: [-ax.lx, 0, -ax.lz] },
+  ];
+}
+function faceVisible(face) {
+  const c0 = face.pts[0];
+  const vx = CAM.ex - c0.x, vy = CAM.ey - c0.y, vz = CAM.ez - c0.z;
+  return (face.n[0] * vx + face.n[1] * vy + face.n[2] * vz) > 0;
+}
+function faceDepth(face) {
+  let d = 0;
+  for (const p of face.pts) {
+    const vz = (p.x - CAM.ex) * CAM.fx + (p.y - CAM.ey) * CAM.fy + (p.z - CAM.ez) * CAM.fz;
+    d += vz;
+  }
+  return d / face.pts.length;
+}
+function drawBox3D(c, cx, cz, len, wid, y0, y1, ax, color, opts = {}) {
+  const P = boxPoints(cx, cz, len, wid, y0, y1, ax);
+  const faces = boxFaces(P, ax).filter(faceVisible);
+  faces.sort((a, b) => faceDepth(b) - faceDepth(a));
+  for (const f of faces) {
+    const pts = f.pts.map(p => projectWorld(p.x, p.y, p.z));
+    let col = color;
+    if (opts.topColor && f.key === 'top') col = opts.topColor;
+    else if (opts.sideColor && (f.key === 'sideP' || f.key === 'sideN')) col = opts.sideColor;
+    else if (opts.frontColor && (f.key === 'front' || f.key === 'back')) col = opts.frontColor;
+    fillPoly(c, pts, shadeNormal(col, f.n[0], f.n[1], f.n[2], opts.boost || 0), opts.edge || null, opts.edgeW || 1);
+  }
+  return P;
+}
+
+/* ---------- ground helpers ---------- */
+function groundQuad(x0, z0, x1, z1, y = 0) {
+  return [projectWorld(x0, y, z0), projectWorld(x1, y, z0), projectWorld(x1, y, z1), projectWorld(x0, y, z1)];
+}
+function drawGround(c, x0, z0, x1, z1, y, fill, stroke = null, lw = 1) {
+  const pts = groundQuad(x0, z0, x1, z1, y);
+  if (pts.some(p => !p)) return null;
+  fillPoly(c, pts, fill, stroke, lw);
+  return pts;
+}
+/* flat arrow on the ground plane, pointing along (wx,wz) */
+function groundArrow(cx, cz, wx, wz, size, y = 0) {
+  const px = -wz, pz = wx; // perpendicular
+  const P = (u, v) => ({ x: cx + wx * u + px * v, z: cz + wz * u + pz * v });
+  const shape = [[-.5, -.16], [.08, -.16], [.08, -.38], [.5, 0], [.08, .38], [.08, .16], [-.5, .16]];
+  return shape.map(([u, v]) => { const q = P(u * size, v * size); return projectWorld(q.x, y, q.z); });
+}
+/* world rectangle of a grid cell */
+function cellRect(gx, gy) {
+  const cx = worldCellX(gx), cz = worldCellZ(gy);
+  return [cx - .5, cz - .5, cx + .5, cz + .5];
+}
+/* ground quad around a centre, aligned to a car axis */
+function groundQuadAt(cx, cz, len, wid, ax, y) {
+  const hx = len / 2, hz = wid / 2;
+  return [
+    projectWorld(cx + ax.lx * -hx + ax.wx * -hz, y, cz + ax.lz * -hx + ax.wz * -hz),
+    projectWorld(cx + ax.lx * hx + ax.wx * -hz, y, cz + ax.lz * hx + ax.wz * -hz),
+    projectWorld(cx + ax.lx * hx + ax.wx * hz, y, cz + ax.lz * hx + ax.wz * hz),
+    projectWorld(cx + ax.lx * -hx + ax.wx * hz, y, cz + ax.lz * -hx + ax.wz * hz),
+  ];
+}
+/* parking bay outlines painted on the asphalt */
+function drawBayMarks(c, alpha = .085) {
+  c.save();
+  c.lineWidth = 1;
+  c.strokeStyle = `rgba(255,255,255,${alpha})`;
+  for (let gy = 0; gy < GRID_H; gy++) {
+    for (let gx = 0; gx < GRID_W; gx++) {
+      const [x0, z0, x1, z1] = cellRect(gx, gy);
+      drawGround(c, x0, z0, x1, z1, .012, null, c.strokeStyle, 1);
+    }
+  }
+  c.restore();
+}
+
+/* ---------- car metrics (shared by render + hit-test) ---------- */
+function carMetrics(car) {
+  const len = Math.max(1, car.len || 1);
+  const lenU = Math.max(.62, len - .16);
+  const widU = .74;
+  const truck = len >= 3;
+  const double = !!car.double;
+  const bodyY0 = .08;
+  const bodyY1 = truck ? (double ? .46 : .33) : .30;
+  const topY = truck ? (double ? 1.02 : .80) : .54;
+  return { lenU, widU, truck, double, bodyY0, bodyY1, topY, ax: CAR_AXIS[car.dir] || CAR_AXIS[0] };
+}
+function carWorldNow(car) {
+  const g = carMetrics(car);
+  const w = carWorld(car);
+  let ox = 0, oz = 0;
+  if (car.state === 'leaving') {
+    const p = easeIn(clamp(car.anim / (car.dur || .6), 0, 1));
+    const [dx, dy] = DIR_V[car.dir];
+    ox += dx * p * (car.exitDist || 0);
+    oz += dy * p * (car.exitDist || 0);
+  }
+  if (car.jolt > 0) {
+    const [dx, dy] = DIR_V[car.dir];
+    const j = Math.sin(car.jolt * 38) * car.jolt * .16;
+    ox += dx * j; oz += dy * j;
+  }
+  if (car.rustShake > 0) {
+    ox += Math.sin(car.rustShake * 55) * car.rustShake * .12;
+    oz += Math.cos(car.rustShake * 48) * car.rustShake * .08;
+  }
+  return { x: w.x + ox, z: w.z + oz, g };
+}
+function carDepth(car) {
+  const w = carWorldNow(car);
+  return (w.x - CAM.ex) * CAM.fx + (0 - CAM.ey) * CAM.fy + (w.z - CAM.ez) * CAM.fz;
+}
+/* projected silhouette of the car (convex hull of the bounding box corners) */
+function carSilhouette(car) {
+  const w = carWorldNow(car);
+  const g = w.g, ax = g.ax;
+  const hx = g.lenU / 2, hz = g.widU / 2;
+  const pts = [];
+  for (const i of [-1, 1]) for (const j of [-1, 1]) for (const y of [0, g.topY]) {
+    pts.push(projectWorld(w.x + ax.lx * i * hx + ax.wx * j * hz, y, w.z + ax.lz * i * hx + ax.wz * j * hz));
+  }
+  return convexHull(pts);
+}
+/* screen-space direction of a grid direction */
+function screenDir(dir) {
+  const [dx, dy] = DIR_V[dir] || [0, -1];
+  const a = projectWorld(0, 0, 0), b = projectWorld(dx, 0, dy);
+  if (!a || !b) return { x: 0, y: -1 };
+  const l = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  return { x: (b.x - a.x) / l, y: (b.y - a.y) / l };
+}
+/* ---------------- cars & effects ---------------- */
+function carCenter(car) {
+  const w = carWorldNow(car);
+  const p = projectWorld(w.x, w.g.bodyY1 * .55, w.z);
+  if (!p) return { cx: layout ? layout.x : 0, cy: layout ? layout.y : 0 };
+  return { cx: p.x, cy: p.y };
 }
 function carFootprint(car, grid = run.occ) {
   const horiz = car.dir === 1 || car.dir === 3;
@@ -822,232 +1109,198 @@ function drawSymbolShape(c, shape, x, y, r) {
   c.fill();
 }
 
-function drawCarVisual(c, cx, cy, cell, dir, len, colorIdx, opts = {}) {
-  const pal = colorIdx === 6 ? GOLD_COLOR : CAR_COLORS[colorIdx] || CAR_COLORS[0];
-  const angle = dir === 0 ? -Math.PI / 2 : dir === 1 ? 0 : dir === 2 ? Math.PI / 2 : Math.PI;
-  const pad = Math.max(1.8, cell * .065);
-  const w = len * cell - pad * 2;
-  const h = cell - pad * 2;
-  const truck = len >= 3;
-  c.save();
-  c.translate(cx, cy);
-  c.rotate(angle);
-  if (opts.scale) c.scale(opts.scale, opts.scale);
-  // shadow
-  c.save();
-  c.globalAlpha = opts.shadowAlpha ?? .34;
-  c.fillStyle = '#000';
-  roundRect(c, -w / 2 + 2, -h / 2 + h * .13, w, h, h * .26);
-  c.fill();
-  c.restore();
-  // wheels
-  const wheelY = h * .43, wheelW = Math.max(3, w * .12), wheelH = Math.max(3, h * .1);
-  c.fillStyle = '#141c22';
-  for (const sx of [-w * .3, w * .3]) {
-    for (const sy of [-wheelY, wheelY]) {
-      roundRect(c, sx - wheelW / 2, sy - wheelH / 2, wheelW, wheelH, wheelW * .35); c.fill();
-    }
+/* ---------------- 3D vehicle rendering ---------------- */
+function drawCar3D(c, car, opts = {}) {
+  const w = carWorldNow(car);
+  const g = w.g, ax = g.ax;
+  const cx = w.x, cz = w.z;
+  const pal = car.gold ? GOLD_COLOR : CAR_COLORS[car.color] || CAR_COLORS[0];
+  const lenU = g.lenU, widU = g.widU;
+  const rusty = !!opts.rusty, locked = !!opts.locked;
+  let bodyCol = pal.body;
+  if (rusty) bodyCol = mixHex(pal.body, '#8a4d20', .38);
+  if (locked) bodyCol = mixHex(bodyCol, '#0b1620', .34);
+  const topCol = rusty ? mixHex(pal.light, '#8a4d20', .3) : pal.light;
+
+  const L = (u, v) => ({ x: cx + ax.lx * u + ax.wx * v, z: cz + ax.lz * u + ax.wz * v });
+  const box = (u, v, len, wid, y0, y1, col, o) => {
+    const q = L(u, v);
+    return drawBox3D(c, q.x, q.z, len, wid, y0, y1, ax, col, o || {});
+  };
+
+  /* ground shadow (light comes from the upper left) */
+  fillPoly(c, groundQuadAt(cx + .14, cz - .1, lenU * 1.06, widU * 1.1, ax, .004), 'rgba(0,0,0,.34)');
+
+  /* wheels */
+  const wheelU = lenU < 1.25 ? [0] : [-(lenU / 2 - .24), (lenU / 2 - .24)];
+  for (const u of wheelU) for (const v of [-(widU / 2 - .02), (widU / 2 - .02)]) {
+    box(u, v, .3, .18, 0, .14, '#151b21');
   }
-  // body
-  const g = c.createLinearGradient(0, -h / 2, 0, h / 2);
-  g.addColorStop(0, pal.light); g.addColorStop(.36, pal.body); g.addColorStop(1, pal.dark);
-  roundRect(c, -w / 2, -h / 2, w, h, h * .25);
-  c.fillStyle = g; c.fill();
-  c.lineWidth = Math.max(1, cell * .018);
-  c.strokeStyle = hexA(pal.ink, .55); c.stroke();
-  // body highlight
-  c.globalAlpha = .55;
-  c.fillStyle = pal.light;
-  roundRect(c, -w / 2 + h * .1, -h / 2 + h * .08, w - h * .2, h * .1, h * .05); c.fill();
-  c.globalAlpha = 1;
-  // bumpers
-  c.fillStyle = shade(pal.dark, -14);
-  roundRect(c, w * .455, -h * .36, w * .035, h * .72, 2); c.fill();
-  roundRect(c, -w * .49, -h * .36, w * .035, h * .72, 2); c.fill();
-  // glass
-  const glass = c.createLinearGradient(0, -h * .35, 0, h * .35);
-  glass.addColorStop(0, '#a8d6e8'); glass.addColorStop(.45, '#3d647c'); glass.addColorStop(1, '#1c3140');
-  c.fillStyle = glass;
-  c.beginPath();
-  c.moveTo(w * .27, -h * .32); c.lineTo(w * .37, -h * .22); c.lineTo(w * .37, h * .22); c.lineTo(w * .27, h * .32);
-  c.lineTo(w * .19, h * .28); c.lineTo(w * .19, -h * .28); c.closePath(); c.fill();
-  c.globalAlpha = .65; c.fillStyle = '#e8fbff';
-  c.beginPath(); c.moveTo(w * .28, -h * .3); c.lineTo(w * .34, -h * .24); c.lineTo(w * .25, h * .1); c.lineTo(w * .21, h * .04); c.closePath(); c.fill();
-  c.globalAlpha = 1;
-  if (truck) {
-    // cargo box
-    c.globalAlpha = .42; c.fillStyle = pal.dark;
-    roundRect(c, -w / 2 + h * .06, -h / 2 + h * .08, w * .58, h * .84, h * .1); c.fill();
-    c.globalAlpha = .16; c.fillStyle = '#fff';
-    for (let i = 0; i < 4; i++) c.fillRect(-w / 2 + h * .18 + i * w * .14, -h * .36, Math.max(1, w * .018), h * .72);
-    c.globalAlpha = 1;
+
+  /* chassis */
+  box(0, 0, lenU, widU, g.bodyY0, g.bodyY1, bodyCol, { topColor: topCol, edge: 'rgba(0,0,0,.22)', edgeW: 1 });
+
+  /* cabin / cargo deck */
+  let deckY = g.bodyY1, cabU = 0, cabLen = 0;
+  if (g.truck) {
+    const cargoLen = lenU * (g.double ? .68 : .56), cabBox = lenU * .3;
+    const cargoU = -(lenU / 2 - cargoLen / 2), cabBoxU = (lenU / 2 - cabBox / 2);
+    const cargoH = g.double ? .58 : .42;
+    box(cargoU, 0, cargoLen, widU * .94, g.bodyY1, g.bodyY1 + cargoH, mixHex(pal.dark, '#ffffff', .06), { topColor: mixHex(pal.light, '#ffffff', .12), edge: 'rgba(0,0,0,.2)' });
+    box(cabBoxU, 0, cabBox, widU * .88, g.bodyY1, g.bodyY1 + .34, '#3d647c', { topColor: '#8ec3d8' });
+    box(cabBoxU, 0, cabBox * .9, widU * .82, g.bodyY1 + .34, g.bodyY1 + .39, topCol);
+    deckY = g.bodyY1 + cargoH;
+    cabU = cargoU; cabLen = cargoLen;
   } else {
-    // rear window
-    c.globalAlpha = .8; c.fillStyle = '#304e62';
-    roundRect(c, -w * .31, -h * .28, w * .12, h * .56, h * .07); c.fill();
-    c.globalAlpha = 1;
+    cabLen = Math.max(.46, Math.min(lenU * .64, 1.02));
+    cabU = lenU * .04;
+    box(cabU, 0, cabLen, widU * .82, g.bodyY1, g.bodyY1 + .16, '#33586e', { topColor: '#9ccfe4' });
+    box(cabU, 0, cabLen * .9, widU * .76, g.bodyY1 + .16, g.bodyY1 + .21, topCol);
+    deckY = g.bodyY1 + .21;
   }
-  // headlights / taillights
-  c.fillStyle = '#fff4c0';
-  roundRect(c, w * .45, -h * .33, w * .035, h * .12, 2); c.fill();
-  roundRect(c, w * .45, h * .2, w * .035, h * .12, 2); c.fill();
-  c.fillStyle = '#ff5a52';
-  roundRect(c, -w * .48, -h * .34, w * .028, h * .12, 2); c.fill();
-  roundRect(c, -w * .48, h * .21, w * .028, h * .12, 2); c.fill();
-  // mirrors
-  c.fillStyle = pal.dark;
-  c.fillRect(w * .18, -h * .54, w * .055, h * .08);
-  c.fillRect(w * .18, h * .46, w * .055, h * .08);
-  // direction arrow
-  const ax = truck ? w * .05 : w * .1, ay = 0;
-  const as = Math.min(h * .26, w * .2);
-  c.save();
-  c.translate(ax, ay);
-  c.fillStyle = 'rgba(0,0,0,.18)';
-  c.beginPath();
-  c.moveTo(-as * .82, -as * .25); c.lineTo(as * .12, -as * .25); c.lineTo(as * .12, -as * .56); c.lineTo(as * .92, 0);
-  c.lineTo(as * .12, as * .56); c.lineTo(as * .12, as * .25); c.lineTo(-as * .82, as * .25); c.closePath(); c.fill();
-  c.fillStyle = 'rgba(255,255,255,.94)';
-  c.beginPath();
-  c.moveTo(-as * .85, -as * .27); c.lineTo(as * .08, -as * .27); c.lineTo(as * .08, -as * .6); c.lineTo(as * .95, 0);
-  c.lineTo(as * .08, as * .6); c.lineTo(as * .08, as * .27); c.lineTo(-as * .85, as * .27); c.closePath(); c.fill();
-  c.restore();
-  // color symbol (colour-blind friendly) — kept upright on screen
-  if (!opts.noSymbol) {
-    const sr = Math.min(h * .16, cell * .15);
+
+  /* lamps */
+  const frontU = lenU / 2 - .035;
+  for (const v of [-.21, .21]) {
+    box(frontU, v, .07, .15, g.bodyY0 + .05, g.bodyY0 + .13, '#fff4c0');
+    box(-frontU, v, .07, .15, g.bodyY0 + .05, g.bodyY0 + .13, '#ff5a52');
+  }
+
+  /* direction arrow painted on the roof */
+  const s = Math.min(.46, lenU * .3);
+  const arrowLocal = [[-.5, -.17], [.06, -.17], [.06, -.4], [.52, 0], [.06, .4], [.06, .17], [-.5, .17]];
+  const arrowPts = (k, y) => arrowLocal.map(([u, v]) => {
+    const q = L(cabU + u * s * k, v * s * k);
+    return projectWorld(q.x, y, q.z);
+  });
+  fillPoly(c, arrowPts(1.14, deckY + .004), 'rgba(0,0,0,.3)');
+  fillPoly(c, arrowPts(1, deckY + .012), 'rgba(255,255,255,.95)');
+
+  /* silhouette for badges / outlines */
+  const hull = carSilhouette(car);
+  let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
+  for (const p of hull) {
+    if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y;
+  }
+  const midX = (minX + maxX) / 2;
+
+  /* colour symbol badge floating above the vehicle */
+  const bp = projectWorld(cx + ax.lx * (-lenU * .2), deckY + .3, cz + ax.lz * (-lenU * .2));
+  if (bp && !opts.noSymbol) {
+    const r = Math.max(4.6, CAM.pxUnit * .115);
     c.save();
-    c.translate(-w * .2, 0);
-    c.rotate(-angle);
-    c.fillStyle = 'rgba(8,20,28,.42)';
-    c.beginPath(); c.arc(0, 0, sr * 1.28, 0, Math.PI * 2); c.fill();
-    c.fillStyle = 'rgba(255,255,255,.92)';
-    drawSymbolShape(c, pal.shape, 0, 0, sr);
+    c.globalAlpha = .92;
+    c.fillStyle = 'rgba(8,20,28,.62)';
+    c.beginPath(); c.arc(bp.x, bp.y, r * 1.22, 0, Math.PI * 2); c.fill();
+    c.fillStyle = 'rgba(255,255,255,.96)';
+    drawSymbolShape(c, pal.shape, bp.x, bp.y, r);
     c.restore();
-  }
-  if (opts.gold) {
-    c.save(); c.globalAlpha = .6 + .3 * Math.sin(now * 4 + (opts.seed || 0));
-    c.fillStyle = '#fff7c7';
-    for (let i = 0; i < 3; i++) {
-      const sx = (i - 1) * w * .3, sy = (i % 2 ? -1 : 1) * h * .36;
-      c.beginPath(); c.arc(sx, sy, Math.max(1, cell * .03), 0, Math.PI * 2); c.fill();
-    }
-    c.restore();
-  }
-  if (opts.rusty) {
-    c.save(); c.beginPath(); roundRect(c, -w / 2, -h / 2, w, h, h * .25); c.clip();
-    const rnd = mulberry32((opts.seed || 7) * 131);
-    c.globalAlpha = .5;
-    for (let i = 0; i < 6; i++) {
-      c.fillStyle = i % 2 ? '#7a4a26' : '#a75d29';
-      c.beginPath();
-      c.ellipse(-w * .35 + rnd() * w * .7, -h * .35 + rnd() * h * .7, 3 + rnd() * w * .04, 2 + rnd() * h * .07, rnd() * 3, 0, Math.PI * 2);
-      c.fill();
-    }
-    c.globalAlpha = .35; c.strokeStyle = '#3b2112'; c.lineWidth = 1;
-    for (let i = 0; i < 4; i++) { c.beginPath(); c.moveTo(-w * .4 + rnd() * w * .7, -h * .25 + rnd() * h * .5); c.lineTo(-w * .4 + rnd() * w * .7, -h * .25 + rnd() * h * .5); c.stroke(); }
-    c.restore();
-    // wrench badge
-    c.save();
-    c.translate(-w * .38, -h * .36);
-    c.fillStyle = '#fff0d2'; c.beginPath(); c.arc(0, 0, h * .17, 0, Math.PI * 2); c.fill();
-    c.strokeStyle = '#8a4d20'; c.lineWidth = Math.max(1.2, cell * .028); c.lineCap = 'round'; c.lineJoin = 'round';
-    const r = h * .09;
-    c.beginPath(); c.arc(-r * .25, 0, r * .45, Math.PI * .5, Math.PI * 1.5); c.lineTo(r * .7, -r * .7); c.moveTo(r * .2, 0); c.lineTo(r * .8, r * .6); c.stroke();
-    c.restore();
-  }
-  if (opts.locked) {
-    c.save();
-    c.fillStyle = 'rgba(5,12,18,.28)';
-    roundRect(c, -w / 2, -h / 2, w, h, h * .25); c.fill();
-    c.translate(0, -h * .02);
-    c.fillStyle = 'rgba(8,18,26,.86)';
-    c.beginPath(); c.arc(0, 0, h * .28, 0, Math.PI * 2); c.fill();
-    c.strokeStyle = '#ffd66e'; c.lineWidth = Math.max(1.2, cell * .025);
-    c.stroke();
-    // lock icon
-    c.strokeStyle = '#ffe5a0'; c.lineWidth = Math.max(1.2, cell * .022);
-    const lr = h * .1;
-    c.beginPath(); c.arc(0, -lr * .3, lr * .62, Math.PI, 0); c.stroke();
-    c.fillStyle = '#ffe5a0';
-    roundRect(c, -lr * .9, -lr * .1, lr * 1.8, lr * 1.35, lr * .2); c.fill();
-    if (opts.unlockLeft > 0) {
+    if (locked) {
+      const lr = r * .62;
       c.save();
-      c.translate(0, h * .27); c.rotate(-angle);
-      const pw = Math.max(11, cell * .27), ph = Math.max(8, cell * .17);
       c.fillStyle = '#ffd66e';
-      roundRect(c, -pw / 2, -ph / 2, pw, ph, ph / 2); c.fill();
-      c.strokeStyle = 'rgba(70,40,4,.35)'; c.lineWidth = 1; c.stroke();
-      c.fillStyle = '#3a2200'; c.font = `900 ${Math.max(7, cell * .125)}px Arial`; c.textAlign = 'center'; c.textBaseline = 'middle';
-      c.fillText(String(opts.unlockLeft), 0, .5);
+      c.beginPath(); c.arc(bp.x + r * .9, bp.y + r * .85, lr, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = '#5a3a05'; c.lineWidth = Math.max(1, lr * .22);
+      c.beginPath(); c.arc(bp.x + r * .9, bp.y + r * .85 - lr * .18, lr * .42, Math.PI, 0); c.stroke();
+      c.fillStyle = '#5a3a05';
+      c.fillRect(bp.x + r * .9 - lr * .46, bp.y + r * .85 - lr * .12, lr * .92, lr * .8);
       c.restore();
-    }
-    c.restore();
-  }
-  // seat pips (vehicle capacity) + riders inside the cabin
-  if (opts.seats) {
-    const n = Math.min(6, opts.seats);
-    const step = Math.min(w * .12, cell * .15);
-    const x0 = -w * .06;
-    c.save();
-    for (let i = 0; i < n; i++) {
-      const px = x0 + i * step;
-      c.fillStyle = 'rgba(9,22,30,.55)';
-      c.beginPath(); c.arc(px, h * .29, Math.max(1.7, cell * .055), 0, Math.PI * 2); c.fill();
-      c.fillStyle = 'rgba(255,255,255,.95)';
-      c.beginPath(); c.arc(px, h * .29, Math.max(1, cell * .033), 0, Math.PI * 2); c.fill();
-    }
-    c.restore();
-  }
-  if (opts.riders) {
-    const rpal = opts.ridersColor === 6 ? GOLD_COLOR : CAR_COLORS[opts.ridersColor] || CAR_COLORS[0];
-    const n = Math.min(6, opts.riders);
-    const rr = Math.max(1.3, cell * .05);
-    c.save();
-    c.globalAlpha = (opts.riderAlpha ?? 1) * .92;
-    for (let i = 0; i < n; i++) {
-      const px = -w * .26 + i * (w * .085);
-      const py = -h * .08;
-      c.fillStyle = '#f2d2b0';
-      c.beginPath(); c.arc(px, py, rr, 0, Math.PI * 2); c.fill();
-      c.fillStyle = rpal.body;
-      c.beginPath(); c.arc(px, py + rr * .9, rr * .82, 0, Math.PI * 2); c.fill();
-      if (opts.ridersVip) {
-        c.strokeStyle = '#ffd66e'; c.lineWidth = Math.max(.8, cell * .016);
-        c.beginPath(); c.arc(px, py, rr * 1.5, 0, Math.PI * 2); c.stroke();
+      if (opts.unlockLeft > 0) {
+        const pw = Math.max(12, CAM.pxUnit * .26), ph = Math.max(9, CAM.pxUnit * .16);
+        const py = bp.y + r * 2.25;
+        c.save();
+        c.fillStyle = '#ffd66e';
+        roundRect(c, bp.x - pw / 2, py - ph / 2, pw, ph, ph / 2); c.fill();
+        c.strokeStyle = 'rgba(70,40,4,.45)'; c.lineWidth = 1; c.stroke();
+        c.fillStyle = '#3a2200';
+        c.font = `900 ${Math.max(7, CAM.pxUnit * .115)}px Arial`;
+        c.textAlign = 'center'; c.textBaseline = 'middle';
+        c.fillText(String(opts.unlockLeft), bp.x, py + .5);
+        c.restore();
       }
     }
+    if (rusty) {
+      const wr = r * .6;
+      c.save();
+      c.fillStyle = '#fff0d2';
+      c.beginPath(); c.arc(bp.x - r * .9, bp.y + r * .85, wr, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = '#8a4d20'; c.lineWidth = Math.max(1, wr * .3); c.lineCap = 'round';
+      c.beginPath();
+      c.arc(bp.x - r * .9 - wr * .25, bp.y + r * .85, wr * .42, Math.PI * .5, Math.PI * 1.5);
+      c.lineTo(bp.x - r * .9 + wr * .5, bp.y + r * .85 - wr * .5);
+      c.stroke();
+      c.restore();
+    }
+    if (opts.gold) {
+      c.save();
+      c.globalAlpha = .55 + .3 * Math.sin(now * 4 + (opts.seed || 0));
+      c.fillStyle = '#fff7c7';
+      for (let i = 0; i < 3; i++) {
+        const a = now * 2 + i * 2.1 + (opts.seed || 0);
+        c.beginPath();
+        c.arc(bp.x + Math.cos(a) * r * 1.5, bp.y + Math.sin(a) * r * .8, Math.max(1, r * .22), 0, Math.PI * 2);
+        c.fill();
+      }
+      c.restore();
+    }
+  }
+
+  /* seat pips under the vehicle */
+  if (opts.seats) {
+    const n = Math.min(6, opts.seats);
+    const rr = Math.max(1.3, CAM.pxUnit * .042);
+    const step = rr * 2.5;
+    const y = maxY + rr * 1.7;
+    c.save();
+    for (let i = 0; i < n; i++) {
+      const px = midX - (n - 1) * step / 2 + i * step;
+      c.fillStyle = 'rgba(8,20,28,.55)';
+      c.beginPath(); c.arc(px, y, rr * 1.25, 0, Math.PI * 2); c.fill();
+      c.fillStyle = 'rgba(255,255,255,.92)';
+      c.beginPath(); c.arc(px, y, rr * .78, 0, Math.PI * 2); c.fill();
+    }
     c.restore();
   }
-  if (opts.hover) {
-    c.strokeStyle = 'rgba(255,255,255,.9)'; c.lineWidth = Math.max(1.6, cell * .04);
-    roundRect(c, -w / 2 - 1, -h / 2 - 1, w + 2, h + 2, h * .27); c.stroke();
+
+  /* riders inside the cabin */
+  if (opts.riders) {
+    const rp = projectWorld(cx + ax.lx * cabU, deckY + .1, cz + ax.lz * cabU);
+    if (rp) {
+      const rpal = opts.ridersColor === 6 ? GOLD_COLOR : CAR_COLORS[opts.ridersColor] || CAR_COLORS[0];
+      const n = Math.min(6, opts.riders);
+      const rr = Math.max(1.4, CAM.pxUnit * .045);
+      const step = rr * 2.2;
+      c.save();
+      c.globalAlpha = (opts.riderAlpha ?? 1) * .95;
+      for (let i = 0; i < n; i++) {
+        const px = rp.x - (n - 1) * step / 2 + i * step;
+        c.fillStyle = '#f2d2b0';
+        c.beginPath(); c.arc(px, rp.y, rr, 0, Math.PI * 2); c.fill();
+        c.fillStyle = rpal.body;
+        c.beginPath(); c.arc(px, rp.y + rr * .9, rr * .8, 0, Math.PI * 2); c.fill();
+        if (opts.ridersVip) {
+          c.strokeStyle = '#ffd66e'; c.lineWidth = Math.max(.8, rr * .35);
+          c.beginPath(); c.arc(px, rp.y, rr * 1.5, 0, Math.PI * 2); c.stroke();
+        }
+      }
+      c.restore();
+    }
   }
-  c.restore();
+
+  /* hover outline */
+  if (opts.hover && hull.length > 2) {
+    c.save();
+    c.strokeStyle = 'rgba(255,255,255,.92)'; c.lineWidth = Math.max(1.5, CAM.pxUnit * .035);
+    fillPath(c, hull); c.stroke();
+    c.restore();
+  }
 }
 
 function drawCar(c, car, opts = {}) {
-  const horiz = car.dir === 1 || car.dir === 3;
-  const { cx, cy } = carCenter(car);
-  let ox = 0, oy = 0;
-  if (car.state === 'leaving') {
-    const p = easeIn(clamp(car.anim / car.dur, 0, 1));
-    const [dx, dy] = DIR_V[car.dir];
-    ox = dx * p * car.exitDist;
-    oy = dy * p * car.exitDist;
-  }
-  if (car.jolt > 0) {
-    const [dx, dy] = DIR_V[car.dir];
-    const j = Math.sin(car.jolt * 38) * car.jolt * 14;
-    ox += dx * j; oy += dy * j;
-  }
-  if (car.rustShake > 0) {
-    ox += Math.sin(car.rustShake * 55) * car.rustShake * 6;
-    oy += Math.cos(car.rustShake * 48) * car.rustShake * 4;
-  }
-  const frontColor = run && run.queue[run.qi] ? run.queue[run.qi].color : -1;
   const front = run && run.queue[run.qi];
   const match = car.state === 'idle' && front && groupAcceptsCar(front, car) && pathIsClear(car);
-  drawCarVisual(c, cx + ox, cy + oy, layout.cell, car.dir, car.len, car.gold ? 6 : car.color, {
+  drawCar3D(c, car, {
     seed: car.id + 3,
     rusty: car.rusty && !car.started,
     locked: car.locked && !car.unlocked,
@@ -1059,16 +1312,16 @@ function drawCar(c, car, opts = {}) {
     ridersColor: car.boardColor >= 0 ? car.boardColor : car.color,
     ridersVip: car.boardVip,
     hover: hoverId === car.id || (pickMode && hoverId === car.id),
-    noSymbol: false,
   });
   if (match && opts.glow !== false) {
+    const w = carWorldNow(car);
+    const g = w.g, ax = g.ax;
     c.save();
-    c.globalAlpha = .28 + .14 * Math.sin(now * 4 + car.id);
+    c.globalAlpha = .3 + .16 * Math.sin(now * 4 + car.id);
     c.strokeStyle = car.gold ? '#fff1a8' : CAR_COLORS[car.color].light;
-    c.lineWidth = Math.max(1.5, layout.cell * .035);
-    c.setLineDash([4, 5]);
-    const w = (horiz ? car.len : 1) * layout.cell - 4, h = (horiz ? 1 : car.len) * layout.cell - 4;
-    roundRect(c, cx + ox - w / 2, cy + oy - h / 2, w, h, layout.cell * .2);
+    c.lineWidth = Math.max(1.4, CAM.pxUnit * .03);
+    c.setLineDash([5, 6]);
+    fillPath(c, groundQuadAt(w.x, w.z, g.lenU * 1.02, g.widU * 1.06, ax, .02));
     c.stroke();
     c.restore();
   }
@@ -1084,88 +1337,32 @@ function drawPathPreview(c) {
   const col = ok ? '#6ff0b6' : '#ff7c74';
   for (const p of cells) {
     if (blocked && p.x === blocked.x && p.y === blocked.y) continue;
-    c.save();
-    c.fillStyle = hexA(col, .13);
-    roundRect(c, layout.x + p.x * layout.cell + 2, layout.y + p.y * layout.cell + 2, layout.cell - 4, layout.cell - 4, 5);
-    c.fill();
-    c.strokeStyle = hexA(col, .35); c.lineWidth = 1; c.stroke();
-    c.restore();
+    const [x0, z0, x1, z1] = cellRect(p.x, p.y);
+    drawGround(c, x0 + .08, z0 + .08, x1 - .08, z1 - .08, .016, hexA(col, .16), hexA(col, .5), 1.2);
   }
   if (blocked) {
-    c.save();
-    c.strokeStyle = '#ff6159'; c.lineWidth = 2;
-    roundRect(c, layout.x + blocked.x * layout.cell + 2, layout.y + blocked.y * layout.cell + 2, layout.cell - 4, layout.cell - 4, 5);
-    c.stroke();
-    c.restore();
+    const [x0, z0, x1, z1] = cellRect(blocked.x, blocked.y);
+    drawGround(c, x0 + .06, z0 + .06, x1 - .06, z1 - .06, .02, 'rgba(255,80,72,.12)', '#ff6159', 2);
   }
-  c.save();
-  const start = carCenter(car), [dx, dy] = DIR_V[car.dir];
-  c.strokeStyle = hexA(col, .8); c.lineWidth = Math.max(1.5, layout.cell * .045);
-  c.setLineDash([5, 6]);
-  c.beginPath(); c.moveTo(start.cx, start.cy);
-  c.lineTo(start.cx + dx * layout.cell * (cells.length + 1), start.cy + dy * layout.cell * (cells.length + 1));
-  c.stroke(); c.restore();
-}
-
-function drawEmptySlots(c) {
-  if (!run || !run.occ) return;
-  const cell = layout.cell;
-  const x0 = layout.x, y0 = layout.y;
-  const w = GRID_W * cell, h = GRID_H * cell;
-  c.save();
-  // parking bay outlines
-  c.setLineDash([cell * .16, cell * .12]);
-  c.lineWidth = 1.1;
-  c.strokeStyle = 'rgba(255,255,255,.075)';
-  for (let y = 0; y < GRID_H; y++) {
-    for (let x = 0; x < GRID_W; x++) {
-      if (run.occ[y][x] != null) continue;
-      const px = x0 + x * cell, py = y0 + y * cell;
-      c.beginPath();
-      roundRect(c, px + cell * .13, py + cell * .13, cell * .74, cell * .74, cell * .16);
-      c.stroke();
-    }
+  const w = carWorldNow(car);
+  const g = w.g, ax = g.ax;
+  for (let i = 0; i < cells.length; i++) {
+    const d = g.lenU / 2 + .42 + i * .55;
+    const px = w.x + ax.lx * d, pz = w.z + ax.lz * d;
+    fillPoly(c, groundArrow(px, pz, ax.lx, ax.lz, .3, .022), hexA(col, .55));
   }
-  // exit lanes around the lot
-  c.setLineDash([cell * .22, cell * .18]);
-  c.lineWidth = 1.6;
-  c.strokeStyle = 'rgba(255,255,255,.14)';
-  c.beginPath();
-  roundRect(c, x0 - cell * .12, y0 - cell * .12, w + cell * .24, h + cell * .24, cell * .2);
-  c.stroke();
-  c.setLineDash([]);
-  // gate arrows
-  c.fillStyle = 'rgba(255,255,255,.16)';
-  const gate = (gx, gy, ang) => {
-    c.save();
-    c.translate(gx, gy); c.rotate(ang);
-    const s = cell * .17;
-    c.beginPath();
-    c.moveTo(-s * .5, s * .5); c.lineTo(s * .5, -s * .5); c.lineTo(s * .5, s * .05);
-    c.lineTo(-s * .5, s * .05); c.closePath();
-    c.fill();
-    c.restore();
-  };
-  for (let x = 0; x < GRID_W; x++) {
-    gate(x0 + (x + .5) * cell, y0 - cell * .02, -Math.PI / 2);
-    gate(x0 + (x + .5) * cell, y0 + h + cell * .02, Math.PI / 2);
-  }
-  for (let y = 0; y < GRID_H; y++) {
-    gate(x0 - cell * .02, y0 + (y + .5) * cell, Math.PI);
-    gate(x0 + w + cell * .02, y0 + (y + .5) * cell, 0);
-  }
-  c.restore();
 }
 
 /* ---------------- particles / ambient ---------------- */
 function addParticle(o) { if (particles.length < 420) particles.push(Object.assign({ life: .7, max: .7, size: 3, vx: 0, vy: 0, g: 0, color: '#fff', type: 'dot', rot: 0, vr: 0 }, o)); }
 function addFloat(text, x, y, color = '#fff', size = 14) { floaters.push({ text, x, y, color, size, life: 1, max: 1 }); }
 function burstSmoke(cx, cy, dir, n = 6) {
-  const [dx, dy] = DIR_V[dir];
+  const d = screenDir(dir);
+  const cell = layout ? layout.cell : 40;
   for (let i = 0; i < n; i++) {
     addParticle({
-      x: cx - dx * layout.cell * .6 + rand(-6, 6), y: cy - dy * layout.cell * .6 + rand(-6, 6),
-      vx: -dx * rand(10, 50) + rand(-20, 20), vy: -dy * rand(10, 50) + rand(-20, 20) - 8,
+      x: cx - d.x * cell * .5 + rand(-6, 6), y: cy - d.y * cell * .5 + rand(-6, 6),
+      vx: -d.x * rand(10, 50) + rand(-20, 20), vy: -d.y * rand(10, 50) + rand(-20, 20) - 8,
       size: rand(4, 9), life: rand(.4, .9), max: .9, color: 'rgba(235,240,240,.55)', type: 'smoke',
     });
   }
@@ -1296,14 +1493,23 @@ function drawWeather(c) {
   c.restore();
 }
 
-/* ---------------- title demo ---------------- */
+/* ---------------- title demo (3D road) ---------------- */
+function titleScale(H) { return (H * .5 / Math.tan(.31)) / 16; }   // px per world unit
+function setupTitleCam(W, H, roadY) {
+  CAM.pitch = .5; CAM.yaw = 0; CAM.fov = .62;
+  CAM.tx = 0; CAM.ty = 0; CAM.tz = 0;
+  CAM.focal = (H * .5) / Math.tan(CAM.fov / 2);
+  const scale = Math.min(H * .11, W / 15);
+  CAM.dist = CAM.focal / scale;
+  camUpdateBasis();
+  CAM.cx = W / 2; CAM.cy = roadY + H * .10;
+}
 function initDemo() {
-  const W = titleView.w || window.innerWidth, H = titleView.h || window.innerHeight;
-  demo = { cars: [], t: 0, W, H };
+  demo = { cars: [], t: 0, W: titleView.w || window.innerWidth, H: titleView.h || window.innerHeight };
   const n = 6;
   for (let i = 0; i < n; i++) {
     demo.cars.push({
-      x: rand(-100, W + 100), lane: i % 2, speed: (i % 2 ? -1 : 1) * rand(34, 68),
+      x: rand(-14, 14), lane: i % 2, speed: (i % 2 ? -1 : 1) * rand(3.4, 6.4),
       color: pick([0, 1, 2, 3, 4, 5]), len: i === 2 ? 3 : 2, seed: i * 13 + 7,
     });
   }
@@ -1311,12 +1517,60 @@ function initDemo() {
 function updateDemo(dt) {
   if (!demo) return;
   demo.t += dt;
-  const W = titleView.w;
+  const W = titleView.w, H = titleView.h;
+  const lim = Math.max(7, (W / Math.max(1, titleScale(H))) * .5 + 2.5);
   for (const car of demo.cars) {
     car.x += car.speed * dt;
-    if (car.speed > 0 && car.x > W + 120) car.x = -120;
-    if (car.speed < 0 && car.x < -120) car.x = W + 120;
+    if (car.x > lim) car.x = -lim;
+    if (car.x < -lim) car.x = lim;
   }
+}
+function drawTitleRoad(c, W, H, roadY) {
+  const s = (CAM.focal / CAM.dist) * Math.sin(CAM.pitch);   // px per depth unit
+  const z0 = -(CAM.cy - roadY) / s - 2.6, z1 = (H - CAM.cy) / s + 1.5;
+  const x0 = -20, x1 = 20;
+  const q = groundQuad(x0, z0, x1, z1, 0);
+  if (!q || q.some(p => !p)) return;
+  const g = c.createLinearGradient(q[0].x, q[0].y, q[3].x, q[3].y);
+  g.addColorStop(0, '#6a5058'); g.addColorStop(.34, '#4a3941'); g.addColorStop(1, '#261d24');
+  fillPoly(c, q, g);
+  // warm sunset haze where the road meets the bay
+  const haze = groundQuad(x0, z0, x1, z0 + 1.5, .008);
+  if (haze && !haze.some(p => !p)) {
+    const hg = c.createLinearGradient(haze[0].x, haze[0].y, haze[3].x, haze[3].y);
+    hg.addColorStop(0, 'rgba(255,170,120,.55)'); hg.addColorStop(1, 'rgba(255,170,120,0)');
+    fillPoly(c, haze, hg);
+  }
+  drawGround(c, x0, z0, x1, z0, .012, null, 'rgba(255,215,165,.3)', 2);
+  for (let x = x0 + .6; x < x1 - 1; x += 2.6) {
+    drawGround(c, x, -.09, x + 1.3, .09, .014, 'rgba(255,225,170,.36)');
+  }
+  drawGround(c, x0, -2.1, x1, -2.1, .012, null, 'rgba(255,255,255,.09)', 1.4);
+  drawGround(c, x0, 1.5, x1, 1.5, .012, null, 'rgba(255,255,255,.09)', 1.4);
+}
+function drawTitleCar3D(c, car) {
+  const ax = car.speed > 0 ? CAR_AXIS[1] : CAR_AXIS[3];
+  const z = car.lane ? -.85 : .85;
+  const pal = CAR_COLORS[car.color] || CAR_COLORS[0];
+  const lenU = Math.max(.9, car.len - .16), widU = .74;
+  const x = car.x;
+  const truck = car.len >= 3;
+  fillPoly(c, groundQuadAt(x + .1, z - .08, lenU * 1.06, widU * 1.12, ax, .006), 'rgba(0,0,0,.36)');
+  const wheelU = lenU < 1.25 ? [0] : [-(lenU / 2 - .24), (lenU / 2 - .24)];
+  for (const u of wheelU) for (const v of [-(widU / 2 - .02), (widU / 2 - .02)]) {
+    drawBox3D(c, x + ax.lx * u + ax.wx * v, z + ax.lz * u + ax.wz * v, .3, .18, 0, .14, ax, '#151b21');
+  }
+  drawBox3D(c, x, z, lenU, widU, .09, truck ? .34 : .31, ax, pal.body, { topColor: pal.light, edge: 'rgba(0,0,0,.22)' });
+  if (truck) {
+    drawBox3D(c, x + ax.lx * (-lenU * .12), z, lenU * .56, widU * .94, .34, .74, ax, pal.dark, { topColor: pal.light });
+    drawBox3D(c, x + ax.lx * (lenU * .34), z, lenU * .3, widU * .88, .34, .66, ax, '#3d647c', { topColor: '#8ec3d8' });
+  } else {
+    drawBox3D(c, x, z, lenU * .56, widU * .8, .31, .47, ax, '#33586e', { topColor: '#9ccfe4' });
+    drawBox3D(c, x, z, lenU * .5, widU * .74, .47, .52, ax, pal.light);
+  }
+  const front = car.speed > 0 ? 1 : -1;
+  drawBox3D(c, x + ax.lx * front * (lenU / 2 - .03), z + ax.lz * front * (lenU / 2 - .03), .07, .15, .16, .24, ax, '#fff4c0');
+  drawBox3D(c, x - ax.lx * front * (lenU / 2 - .03), z - ax.lz * front * (lenU / 2 - .03), .07, .15, .16, .24, ax, '#ff5a52');
 }
 function drawTitleDemo() {
   const W = titleView.w, H = titleView.h;
@@ -1339,25 +1593,27 @@ function drawTitleDemo() {
     tctx.fillRect(x, H * .58 + (i % 6) * 8, 22, 1.5);
   }
   tctx.restore();
-  // moving cars
-  if (demo) {
-    const roadY = H * .76;
-    const cell = clamp(H * .075, 26, 58);
-    for (const car of demo.cars) {
-      const laneY = roadY + (H - roadY) * (car.lane ? .68 : .35);
-      drawCarVisual(tctx, car.x, laneY, cell, car.speed > 0 ? 1 : 3, car.len, car.color, { noSymbol: false, seed: car.seed, shadowAlpha: .4, gold: false });
-    }
-    // headlight glows for the lane facing the viewer
-    tctx.save(); tctx.globalCompositeOperation = 'lighter';
-    for (const car of demo.cars) {
-      if (car.speed <= 0) continue;
-      const laneY = roadY + (H - roadY) * (car.lane ? .68 : .35);
-      const g = tctx.createRadialGradient(car.x + cell * 1.05, laneY, 0, car.x + cell * 1.05, laneY, cell * 1.5);
-      g.addColorStop(0, 'rgba(255,248,190,.22)'); g.addColorStop(1, 'rgba(255,248,190,0)');
-      tctx.fillStyle = g; tctx.fillRect(car.x, laneY - cell, cell * 3.5, cell * 2);
-    }
-    tctx.restore();
+
+  /* 3D road + traffic (temporary camera; the game camera is restored after) */
+  const savedCam = Object.assign({}, CAM);
+  setupTitleCam(W, H, H * .76);
+  drawTitleRoad(tctx, W, H, H * .76);
+  for (const car of demo.cars) drawTitleCar3D(tctx, car);
+  tctx.save(); tctx.globalCompositeOperation = 'lighter';
+  for (const car of demo.cars) {
+    if (car.speed <= 0) continue;
+    const ax = CAR_AXIS[1], z = car.lane ? -.85 : .85;
+    const lenU = Math.max(.9, car.len - .16);
+    const p = projectWorld(car.x + ax.lx * (lenU / 2 + .1), .2, z);
+    if (!p) continue;
+    const r = titleScale(H) * 1.6;
+    const g = tctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
+    g.addColorStop(0, 'rgba(255,248,190,.22)'); g.addColorStop(1, 'rgba(255,248,190,0)');
+    tctx.fillStyle = g;
+    tctx.fillRect(p.x - r, p.y - r, r * 2, r * 2);
   }
+  tctx.restore();
+  Object.assign(CAM, savedCam);
 }
 
 /* ---------------- main render ---------------- */
@@ -1370,11 +1626,10 @@ function drawGame() {
   const sh = shake;
   ctx.save();
   if (sh > .2) ctx.translate(rand(-sh, sh), rand(-sh, sh));
-  drawEmptySlots(ctx);
   if (hoverId != null && !pickMode) drawPathPreview(ctx);
-  const idle = run.cars.filter(c => c.state === 'idle').sort((a, b) => (a.y + a.len * .5) - (b.y + b.len * .5));
-  for (const car of idle) drawCar(ctx, car);
-  for (const car of run.cars) if (car.state === 'leaving') drawCar(ctx, car, { glow: false });
+  const visible = run.cars.filter(c => c.state === 'idle' || c.state === 'leaving');
+  visible.sort((a, b) => carDepth(b) - carDepth(a));
+  for (const car of visible) drawCar(ctx, car, { glow: car.state !== 'leaving' });
   drawEffects(ctx);
   ctx.restore();
   drawWeather(ctx);
@@ -1629,7 +1884,7 @@ function launchCar(car) {
   const { cx, cy } = carCenter(car);
   const info = previewBoard(car);
   const boarded = serveQueue(car);
-  car.exitDist = (pathLen(car) + 2.6) * layout.cell;
+  car.exitDist = pathLen(car) + 3.1;   // world units (3D scene)
   car.dur = .48 + .06 * car.len;
   car.anim = 0; car.finished = false; car.jolt = 0;
   car.boardT = 0; car.riders = boarded; car.boardColor = info.color; car.boardVip = info.vip;
@@ -2229,14 +2484,14 @@ function hitTest(clientX, clientY) {
   if (!run || !layout) return null;
   const r = stage.getBoundingClientRect();
   const px = clientX - r.left, py = clientY - r.top;
-  const gx = Math.floor((px - layout.x) / layout.cell);
-  const gy = Math.floor((py - layout.y) / layout.cell);
-  if (gx < 0 || gx >= GRID_W || gy < 0 || gy >= GRID_H) return null;
-  const id = run.occ?.[gy]?.[gx];
-  if (id == null) return null;
-  const car = run.cars[id];
-  if (!car || car.state !== 'idle') return null;
-  return car;
+  const cars = run.cars.filter(c => c.state === 'idle');
+  // nearest to the camera wins (painter's order reversed)
+  cars.sort((a, b) => carDepth(a) - carDepth(b));
+  for (const car of cars) {
+    const hull = carSilhouette(car);
+    if (hull.length > 2 && pointInPoly(px, py, hull)) return car;
+  }
+  return null;
 }
 
 function hoverPath(car) {
@@ -2452,6 +2707,10 @@ window.GB = {
   get save() { return S; },
   startLevel, quitToTitle, undoMove, tapCar, setPick, claimDaily,
   previewBoard, groupAcceptsCar,
+  hitAt(x, y) {
+    const car = hitTest(x, y);
+    return car ? car.id : null;
+  },
   carScreenPoint(id) {
     if (!run || !layout) return null;
     const car = run.cars.find(c => c.id === id);

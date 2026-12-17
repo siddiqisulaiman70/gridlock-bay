@@ -7,7 +7,7 @@ A polished, dependency-free traffic-jam puzzle game for desktop and mobile. Tap 
 ## The loop
 
 - Passengers wait at the **ferry stop** at the top of the screen — each one wears the colour of the vehicle they need.
-- Cars sit in the parking lot with an arrow showing their exit lane. Tap a car when its road is clear and it drives out.
+- Cars sit in the 3D parking lot with an arrow painted on the roof showing their exit lane. Tap a car when its road is clear and it drives out.
 - Only the **front colour** boards. A matching car picks up passengers, a wrong colour leaves empty and breaks the combo.
 - Every vehicle has a **seat limit** — a ride can never carry more people than it has seats.
 
@@ -33,9 +33,10 @@ A polished, dependency-free traffic-jam puzzle game for desktop and mobile. Tap 
 
 ## Features
 
+- **True 3D scene** — a hand-written perspective engine (look-at camera, painter's algorithm, real light direction) renders the pier, the traffic and the vehicles as 3D boxes with shadows, roof arrows and depth sorting. No 3D library, no WebGL dependency.
 - **80 handcrafted levels** across 8 themed districts, each with its own palette, skyline and weather.
 - **3-star scoring** (board everyone / 60% / clear the lot), combo multipliers, perfect-dispatch bonus, daily coins and saved progress.
-- **Zero dependencies** — plain HTML, CSS and Canvas 2D. No build step, no external assets.
+- **Zero dependencies** — plain HTML, CSS and Canvas 2D used as a rasteriser for the 3D engine. No build step, no external assets.
 - Fully playable with mouse or touch; responsive portrait and landscape layouts.
 
 ## Controls
