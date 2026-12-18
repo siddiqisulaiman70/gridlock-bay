@@ -33,7 +33,8 @@ A polished, dependency-free traffic-jam puzzle game for desktop and mobile. Tap 
 
 ## Features
 
-- **True 3D scene** — a hand-written perspective engine (look-at camera, painter's algorithm, real light direction) renders the pier, the traffic and the vehicles as 3D boxes with shadows, roof arrows and depth sorting. No 3D library, no WebGL dependency.
+- **True 3D scene** — a hand-written perspective engine (look-at camera, painter's algorithm, real light direction) renders the pier, the traffic and the vehicles in a glossy toy style. Rounded body panels, windscreens and side windows painted on affine planes, round headlamps and tail lights, alloy wheels, roof pods, a chrome bumper and the roof arrow all sit on real 3D volumes with shadows and depth sorting. Double-deckers get a taller body with two window rows. No 3D library, no WebGL dependency.
+- **Toy passengers** — bubbly figures with hair caps and glossy bodies in the dispatch queue, and little waving riders on the roofs of departing vehicles.
 - **80 handcrafted levels** across 8 themed districts, each with its own palette, skyline and weather.
 - **3-star scoring** (board everyone / 60% / clear the lot), combo multipliers, perfect-dispatch bonus, daily coins and saved progress.
 - **Zero dependencies** — plain HTML, CSS and Canvas 2D used as a rasteriser for the 3D engine. No build step, no external assets.

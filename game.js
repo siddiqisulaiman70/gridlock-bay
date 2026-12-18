@@ -770,7 +770,7 @@ function boardBounds() {
   let minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
   for (const sx of [-GRID_W / 2, GRID_W / 2]) {
     for (const sz of [-GRID_H / 2, GRID_H / 2]) {
-      for (const sy of [0, .9]) {
+      for (const sy of [0, 1.08]) {
         const p = projectWorld(sx, sy, sz);
         if (!p) continue;
         if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
@@ -977,17 +977,95 @@ function drawBayMarks(c, alpha = .085) {
   c.restore();
 }
 
-/* ---------- car metrics (shared by render + hit-test) ---------- */
-function carMetrics(car) {
-  const len = Math.max(1, car.len || 1);
+/* ---------- toy vehicle geometry (shared by render + hit-test) ---------- */
+function vehicleSpec(len, double) {
+  len = Math.max(1, Math.round(len || 1));
+  const doubleDeck = !!double && len >= 3;
   const lenU = Math.max(.62, len - .16);
-  const widU = .74;
-  const truck = len >= 3;
-  const double = !!car.double;
-  const bodyY0 = .08;
-  const bodyY1 = truck ? (double ? .46 : .33) : .30;
-  const topY = truck ? (double ? 1.02 : .80) : .54;
-  return { lenU, widU, truck, double, bodyY0, bodyY1, topY, ax: CAR_AXIS[car.dir] || CAR_AXIS[0] };
+  const widU = len === 1 ? .70 : .74;
+  const a = lenU / 2, b = widU / 2;
+  const r = len === 1 ? .16 : len === 2 ? .20 : .19;
+  const y0 = .105;
+  const topY = doubleDeck ? 1.06 : len >= 3 ? .88 : len === 2 ? .70 : .58;
+  const winY0 = doubleDeck ? .35 : len >= 3 ? .43 : len === 2 ? .385 : .345;
+  const winH = doubleDeck ? .19 : len >= 3 ? .255 : len === 2 ? .205 : .16;
+  const wheelR = len === 1 ? .12 : len === 2 ? .13 : .145;
+  const wheelU = len === 1 ? [-a * .5, a * .5] : len === 2 ? [-a * .58, a * .58] : [-a * .6, a * .6];
+  const headY = len === 1 ? .275 : doubleDeck ? .265 : .30;
+  const headR = len === 1 ? .046 : doubleDeck ? .048 : .054;
+  return {
+    len, double: doubleDeck, truck: len >= 3, lenU, widU, a, b, r, y0,
+    topY, bodyY0: y0, bodyY1: len >= 3 ? .40 : .33,
+    winY0, winH, upperY0: .675, upperH: .235, wheelR, wheelU, headY, headR,
+    headV: b * .62,
+  };
+}
+/* rounded-rectangle wall segments in local (u = heading, v = lateral) coords.
+   Each segment carries the outward normal of the point it was sampled from. */
+function rrSegments(a, b, r, seg = 3) {
+  const out = [];
+  const push = (u0, v0, u1, v1, nu, nv) => out.push({ u0, v0, u1, v1, nu, nv });
+  const arc = (cu, cv, t0, t1) => {
+    for (let i = 0; i < seg; i++) {
+      const a0 = t0 + (t1 - t0) * i / seg, a1 = t0 + (t1 - t0) * (i + 1) / seg, am = (a0 + a1) / 2;
+      push(cu + r * Math.cos(a0), cv + r * Math.sin(a0), cu + r * Math.cos(a1), cv + r * Math.sin(a1), Math.cos(am), Math.sin(am));
+    }
+  };
+  const H = Math.PI / 2;
+  push(a, -(b - r), a, b - r, 1, 0);                 // front
+  arc(a - r, b - r, 0, H);                           // front-right corner
+  push(a - r, b, -a + r, b, 0, 1);                   // right flank
+  arc(-a + r, b - r, H, 2 * H);                      // front-left corner
+  push(-a, b - r, -a, -(b - r), -1, 0);              // rear
+  arc(-a + r, -b + r, 2 * H, 3 * H);                 // back-left corner
+  push(-a + r, -b, a - r, -b, 0, -1);                // left flank
+  arc(a - r, -b + r, 3 * H, 4 * H);                  // back-right corner
+  return out;
+}
+function rrLoopPts(a, b, r, seg = 4) {
+  const segs = rrSegments(a, b, r, seg), pts = [];
+  for (const s of segs) pts.push([s.u0, s.v0]);
+  return pts.length > 2 && Math.abs(pts[pts.length - 1][0] - pts[0][0]) < 1e-6 && Math.abs(pts[pts.length - 1][1] - pts[0][1]) < 1e-6 ? pts.slice(0, -1) : pts;
+}
+/* which side of the vehicle faces the camera (world normal from local nu,nv) */
+function faceTowardCam(cx, cz, ax, nu, nv, off = .3) {
+  const nx = ax.lx * nu + ax.wx * nv, nz = ax.lz * nu + ax.wz * nv;
+  return (CAM.ex - (cx + nx * off)) * nx + (CAM.ez - (cz + nz * off)) * nz > 0;
+}
+/* affine plane transform: local (x,y) from world origin o with unit axes e and f.
+   Used to paint rounded, graded details straight onto a wall / roof plane. */
+function withPlaneXform(c, ox, oy, oz, ex, ey, ez, fx, fy, fz, fn) {
+  const p0 = projectWorld(ox, oy, oz), px = projectWorld(ox + ex, oy + ey, oz + ez), py = projectWorld(ox + fx, oy + fy, oz + fz);
+  if (!p0 || !px || !py) return false;
+  c.save();
+  c.transform(px.x - p0.x, px.y - p0.y, py.x - p0.x, py.y - p0.y, p0.x, p0.y);
+  try { fn(); } finally { c.restore(); }
+  return true;
+}
+/* local coords: x = u + a (0..2a), y = v + b (0..2b) */
+function withTopPlane(c, cx, cz, ax, sp, fn) {
+  const u0 = -sp.a, v0 = -sp.b;
+  return withPlaneXform(c,
+    cx + ax.lx * u0 + ax.wx * v0, sp.topY, cz + ax.lz * u0 + ax.wz * v0,
+    ax.lx, 0, ax.lz, ax.wx, 0, ax.wz, fn);
+}
+/* local coords: x = u + a (0..2a), y = world height (0..topY) */
+function withSidePlane(c, cx, cz, ax, sp, side, fn) {
+  const v = side * sp.b;
+  return withPlaneXform(c,
+    cx + ax.lx * (-sp.a) + ax.wx * v, 0, cz + ax.lz * (-sp.a) + ax.wz * v,
+    ax.lx, 0, ax.lz, 0, 1, 0, fn);
+}
+/* local coords: x = v + b (0..2b), y = world height */
+function withEndPlane(c, cx, cz, ax, sp, uEnd, fn) {
+  const v0 = -sp.b;
+  return withPlaneXform(c,
+    cx + ax.lx * uEnd + ax.wx * v0, 0, cz + ax.lz * uEnd + ax.wz * v0,
+    ax.wx, 0, ax.wz, 0, 1, 0, fn);
+}
+function carMetrics(car) {
+  const sp = vehicleSpec(car.len || 1, !!(car.double || car.deck));
+  return Object.assign({}, sp, { ax: CAR_AXIS[car.dir] || CAR_AXIS[0] });
 }
 function carWorldNow(car) {
   const g = carMetrics(car);
@@ -1036,7 +1114,7 @@ function screenDir(dir) {
 /* ---------------- cars & effects ---------------- */
 function carCenter(car) {
   const w = carWorldNow(car);
-  const p = projectWorld(w.x, w.g.bodyY1 * .55, w.z);
+  const p = projectWorld(w.x, w.g.topY * .45, w.z);
   if (!p) return { cx: layout ? layout.x : 0, cy: layout ? layout.y : 0 };
   return { cx: p.x, cy: p.y };
 }
@@ -1109,72 +1187,321 @@ function drawSymbolShape(c, shape, x, y, r) {
   c.fill();
 }
 
-/* ---------------- 3D vehicle rendering ---------------- */
+/* ---------------- 3D toy vehicle rendering ---------------- */
+const ARROW_LOCAL = [[-.5, -.17], [.06, -.17], [.06, -.4], [.52, 0], [.06, .4], [.06, .17], [-.5, .17]];
+
+/* one rounded pane of glossy toy glass; local coords grow upward */
+function drawGlassPane(c, x, y, w, h, r) {
+  c.save();
+  roundRect(c, x, y, w, h, r);
+  const g = c.createLinearGradient(0, y, 0, y + h);
+  g.addColorStop(0, '#071a33');
+  g.addColorStop(.46, '#103a68');
+  g.addColorStop(1, '#2c70ac');
+  c.fillStyle = g; c.fill();
+  roundRect(c, x, y, w, h, r); c.clip();
+  const rg = c.createLinearGradient(x, y, x + w, y + h);
+  rg.addColorStop(0, 'rgba(200,240,255,.42)');
+  rg.addColorStop(.5, 'rgba(160,220,255,.10)');
+  rg.addColorStop(1, 'rgba(160,220,255,0)');
+  c.fillStyle = rg;
+  c.beginPath();
+  c.moveTo(x + w * .02, y); c.lineTo(x + w * .3, y);
+  c.lineTo(x + w * .74, y + h); c.lineTo(x + w * .46, y + h); c.closePath(); c.fill();
+  c.fillStyle = 'rgba(210,245,255,.20)';
+  c.beginPath();
+  c.moveTo(x + w * .54, y); c.lineTo(x + w * .66, y);
+  c.lineTo(x + w * 1.02, y + h); c.lineTo(x + w * .9, y + h); c.closePath(); c.fill();
+  c.restore();
+  roundRect(c, x, y, w, h, r);
+  c.strokeStyle = 'rgba(5,16,32,.58)'; c.lineWidth = .020; c.stroke();
+  roundRect(c, x + .018, y + .012, Math.max(.02, w - .036), Math.max(.02, h - .034), Math.max(.012, r - .015));
+  c.strokeStyle = 'rgba(180,225,255,.22)'; c.lineWidth = .012; c.stroke();
+}
+
+/* vertical walls around the rounded body, shaded by real light direction */
+function drawToyWalls(c, cx, cz, ax, sp, bodyCol, darkCol) {
+  const segs = rrSegments(sp.a, sp.b, sp.r, 3);
+  const P = (u, v, y) => projectWorld(cx + ax.lx * u + ax.wx * v, y, cz + ax.lz * u + ax.wz * v);
+  for (const s of segs) {
+    const nx = ax.lx * s.nu + ax.wx * s.nv, nz = ax.lz * s.nu + ax.wz * s.nv;
+    const mu = (s.u0 + s.u1) / 2, mv = (s.v0 + s.v1) / 2;
+    const wx = cx + ax.lx * mu + ax.wx * mv, wz = cz + ax.lz * mu + ax.wz * mv;
+    if ((CAM.ex - wx) * nx + (CAM.ez - wz) * nz <= .002) continue;
+    const p0 = P(s.u0, s.v0, sp.y0), p1 = P(s.u1, s.v1, sp.y0), p2 = P(s.u1, s.v1, sp.topY), p3 = P(s.u0, s.v0, sp.topY);
+    if (!p0 || !p1 || !p2 || !p3) continue;
+    const topC = shadeNormal(bodyCol, nx, .16, nz, .04);
+    const midC = shadeNormal(bodyCol, nx, 0, nz);
+    const botC = shadeNormal(mixHex(bodyCol, darkCol, .55), nx, 0, nz, -.02);
+    const g = c.createLinearGradient((p0.x + p1.x) / 2, (p0.y + p1.y) / 2, (p2.x + p3.x) / 2, (p2.y + p3.y) / 2);
+    g.addColorStop(0, botC); g.addColorStop(.5, midC); g.addColorStop(1, topC);
+    fillPoly(c, [p0, p1, p2, p3], g, g, .8);
+  }
+}
+
+/* glossy rounded roof with panel, sheen, roof pod and optional rust */
+function drawToyTop(c, cx, cz, ax, sp, bodyCol, lightCol, opts) {
+  const loop = rrLoopPts(sp.a, sp.b, sp.r, 4);
+  const pts = loop.map(([u, v]) => projectWorld(cx + ax.lx * u + ax.wx * v, sp.topY, cz + ax.lz * u + ax.wz * v));
+  if (pts.some(p => !p)) return;
+  const fp = projectWorld(cx + ax.lx * sp.a, sp.topY, cz + ax.lz * sp.a);
+  const rp = projectWorld(cx - ax.lx * sp.a, sp.topY, cz - ax.lz * sp.a);
+  let fill = lightCol;
+  if (fp && rp) {
+    const g = c.createLinearGradient(fp.x, fp.y, rp.x, rp.y);
+    g.addColorStop(0, mixHex(bodyCol, lightCol, .58));
+    g.addColorStop(.46, mixHex(bodyCol, lightCol, .32));
+    g.addColorStop(1, mixHex(bodyCol, '#000000', .08));
+    fill = g;
+  }
+  fillPoly(c, pts, fill, 'rgba(12,24,40,.30)', 1);
+
+  withTopPlane(c, cx, cz, ax, sp, () => {
+    const W = sp.a * 2, H = sp.b * 2;
+    const pad = .06, rad = Math.max(.05, sp.r - .04);
+    roundRect(c, pad, pad, W - pad * 2, H - pad * 2, rad);
+    const pg = c.createLinearGradient(0, pad, 0, H - pad);
+    pg.addColorStop(0, 'rgba(255,255,255,.13)');
+    pg.addColorStop(.36, 'rgba(255,255,255,.03)');
+    pg.addColorStop(.62, 'rgba(0,0,0,0)');
+    pg.addColorStop(1, 'rgba(0,0,0,.10)');
+    c.fillStyle = pg; c.fill();
+    c.strokeStyle = 'rgba(255,255,255,.22)'; c.lineWidth = .016; c.stroke();
+
+    c.save();
+    roundRect(c, pad, pad, W - pad * 2, H - pad * 2, rad); c.clip();
+    const sh = c.createLinearGradient(0, 0, 0, H);
+    sh.addColorStop(0, 'rgba(255,255,255,.22)');
+    sh.addColorStop(.26, 'rgba(255,255,255,.05)');
+    sh.addColorStop(.5, 'rgba(255,255,255,0)');
+    sh.addColorStop(1, 'rgba(0,0,0,.08)');
+    c.fillStyle = sh; c.fillRect(0, 0, W, H);
+    const hx = W * .13, hy = H * .18, hw = W * .44, hh = Math.max(.04, H * .085);
+    const hg = c.createLinearGradient(hx, 0, hx + hw, 0);
+    hg.addColorStop(0, 'rgba(255,255,255,0)');
+    hg.addColorStop(.35, 'rgba(255,255,255,.36)');
+    hg.addColorStop(.7, 'rgba(255,255,255,.14)');
+    hg.addColorStop(1, 'rgba(255,255,255,0)');
+    roundRect(c, hx, hy, hw, hh, hh / 2); c.fillStyle = hg; c.fill();
+    const h2w = W * .24, h2h = Math.max(.028, H * .052);
+    roundRect(c, W * .6, H * .15, h2w, h2h, h2h / 2);
+    c.fillStyle = 'rgba(255,255,255,.20)'; c.fill();
+    c.restore();
+
+    if (sp.len >= 2) {
+      const pw = sp.len === 2 ? .25 : .35, ph = sp.len === 2 ? .22 : .26;
+      const px = W * .16, py = (H - ph) / 2;
+      roundRect(c, px + .016, py - .018, pw, ph, Math.min(pw, ph) * .38);
+      c.fillStyle = 'rgba(10,20,32,.22)'; c.fill();
+      roundRect(c, px, py, pw, ph, Math.min(pw, ph) * .38);
+      const rg = c.createLinearGradient(0, py, 0, py + ph);
+      rg.addColorStop(0, mixHex(bodyCol, lightCol, .18));
+      rg.addColorStop(1, mixHex(bodyCol, lightCol, .62));
+      c.fillStyle = rg; c.fill();
+      c.strokeStyle = 'rgba(255,255,255,.34)'; c.lineWidth = .015; c.stroke();
+      c.fillStyle = 'rgba(8,18,32,.22)';
+      for (let i = 0; i < 2; i++) {
+        roundRect(c, px + .05, py + ph * (.32 + i * .26), pw - .1, .022, .011); c.fill();
+      }
+    }
+    if (opts.rusty) {
+      const rnd = mulberry32((opts.seed || 1) * 97 + 13);
+      for (let i = 0; i < 5; i++) {
+        const rr = .03 + rnd() * .045, rx = .18 + rnd() * (W - .36), ry = .16 + rnd() * (H - .32);
+        c.beginPath(); c.ellipse(rx, ry, rr * 1.3, rr, rnd() * 3, 0, Math.PI * 2);
+        c.fillStyle = `rgba(92,46,16,${.22 + rnd() * .2})`; c.fill();
+      }
+    }
+  });
+}
+
+function drawSideWheel(c, x, y, R) {
+  c.beginPath(); c.arc(x, y, R * 1.2, 0, Math.PI * 2);
+  c.fillStyle = 'rgba(6,12,20,.32)'; c.fill();
+  const tg = c.createRadialGradient(x - R * .28, y + R * .32, R * .12, x, y, R);
+  tg.addColorStop(0, '#3c4855'); tg.addColorStop(.62, '#1a222c'); tg.addColorStop(1, '#0a0f15');
+  c.beginPath(); c.arc(x, y, R, 0, Math.PI * 2); c.fillStyle = tg; c.fill();
+  const hg = c.createLinearGradient(x - R * .4, y + R * .5, x + R * .4, y - R * .5);
+  hg.addColorStop(0, '#f8fbfd'); hg.addColorStop(.55, '#cfd9e3'); hg.addColorStop(1, '#8d9bab');
+  c.beginPath(); c.arc(x, y, R * .58, 0, Math.PI * 2); c.fillStyle = hg; c.fill();
+  c.strokeStyle = 'rgba(16,24,34,.45)'; c.lineWidth = .014; c.stroke();
+  c.beginPath(); c.arc(x, y, R * .24, 0, Math.PI * 2); c.fillStyle = '#5c6c7d'; c.fill();
+  c.fillStyle = 'rgba(255,255,255,.80)';
+  c.beginPath(); c.arc(x - R * .30, y + R * .34, R * .16, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = 'rgba(255,255,255,.18)'; c.lineWidth = .022; c.lineCap = 'round';
+  c.beginPath(); c.arc(x, y, R * .83, Math.PI * .25, Math.PI * .68); c.stroke();
+}
+
+/* side flank: rounded window panes, clearcoat line, toy wheels */
+function drawToySide(c, cx, cz, ax, sp, side, opts) {
+  withSidePlane(c, cx, cz, ax, sp, side, () => {
+    const W = sp.a * 2;
+    roundRect(c, sp.r + .02, sp.topY - .088, W - (sp.r + .02) * 2, .032, .016);
+    c.fillStyle = 'rgba(255,255,255,.22)'; c.fill();
+    const xL = sp.r + .075, xR = W - sp.r - .075, stripW = xR - xL;
+    const n = sp.len, gap = sp.len === 1 ? 0 : .10;
+    const pw = (stripW - gap * (n - 1)) / n;
+    const rows = sp.double ? [[sp.winY0, sp.winH], [sp.upperY0, sp.upperH]] : [[sp.winY0, sp.winH]];
+    for (const [wy, wh] of rows) {
+      for (let i = 0; i < n; i++) {
+        const px = xL + i * (pw + gap);
+        drawGlassPane(c, px, wy, pw, wh, Math.min(.07, wh * .32));
+      }
+    }
+    if (sp.double) {
+      roundRect(c, sp.r + .03, sp.winY0 + sp.winH + .036, W - (sp.r + .03) * 2, .04, .02);
+      c.fillStyle = 'rgba(255,255,255,.28)'; c.fill();
+    }
+    for (const wu of sp.wheelU) drawSideWheel(c, wu + sp.a, sp.wheelR * .96, sp.wheelR);
+    if (sp.len >= 2) {
+      roundRect(c, xR - .12, sp.winY0 - .082, .12, .032, .016);
+      c.fillStyle = 'rgba(255,255,255,.36)'; c.fill();
+    }
+    if (opts.rusty) {
+      const rnd = mulberry32((opts.seed || 5) * 31 + 17);
+      for (let i = 0; i < 3; i++) {
+        c.beginPath();
+        c.ellipse(xL + rnd() * stripW, .19 + rnd() * .16, .035 + rnd() * .03, .02 + rnd() * .02, rnd() * 3, 0, Math.PI * 2);
+        c.fillStyle = 'rgba(92,46,16,.26)'; c.fill();
+      }
+    }
+  });
+}
+
+/* front or rear face: windshield, round lamps, bumper, plate, tyres */
+function drawToyEnd(c, cx, cz, ax, sp, front, opts) {
+  const off = sp.a - .03;
+  withEndPlane(c, cx, cz, ax, sp, front ? off : -off, () => {
+    const W = sp.b * 2, mid = sp.b;
+    if (sp.double) {
+      drawGlassPane(c, mid - sp.b * .72, sp.winY0, sp.b * 1.44, sp.winH, .075);
+      drawGlassPane(c, mid - sp.b * .72, sp.upperY0, sp.b * 1.44, sp.upperH, .075);
+      roundRect(c, mid - sp.b * .78, sp.winY0 + sp.winH + .036, sp.b * 1.56, .04, .02);
+      c.fillStyle = 'rgba(255,255,255,.28)'; c.fill();
+    } else {
+      const ww = sp.len === 1 ? sp.b * 1.28 : sp.b * 1.46;
+      drawGlassPane(c, mid - ww / 2, sp.winY0, ww, sp.winH, sp.len === 1 ? .07 : .085);
+      if (sp.len >= 3) {
+        const sy = sp.winY0 + sp.winH + .034;
+        roundRect(c, mid - sp.b * .52, sy, sp.b * 1.04, .064, .022);
+        c.fillStyle = '#182430'; c.fill();
+        c.fillStyle = '#ffd66e';
+        for (let i = 0; i < 3; i++) { c.beginPath(); c.arc(mid - sp.b * .32 + i * sp.b * .32, sy + .032, .015, 0, Math.PI * 2); c.fill(); }
+      }
+    }
+    const rH = sp.headR, yH = sp.headY, vH = sp.headV;
+    for (const s of [-1, 1]) {
+      const lx = mid + s * vH;
+      if (front) {
+        c.beginPath(); c.arc(lx, yH, rH * 1.34, 0, Math.PI * 2); c.fillStyle = '#3c4b5c'; c.fill();
+        c.beginPath(); c.arc(lx, yH, rH * 1.34, 0, Math.PI * 2); c.strokeStyle = 'rgba(255,255,255,.22)'; c.lineWidth = .012; c.stroke();
+        const lg = c.createRadialGradient(lx - rH * .22, yH + rH * .28, rH * .08, lx, yH, rH);
+        lg.addColorStop(0, '#ffffff'); lg.addColorStop(.45, '#fff5c2'); lg.addColorStop(.82, '#ffd35c'); lg.addColorStop(1, '#f2a92e');
+        c.beginPath(); c.arc(lx, yH, rH, 0, Math.PI * 2); c.fillStyle = lg; c.fill();
+        c.beginPath(); c.arc(lx - rH * .32, yH + rH * .34, rH * .24, 0, Math.PI * 2); c.fillStyle = 'rgba(255,255,255,.92)'; c.fill();
+        const ix = mid + s * Math.min(sp.b - .055, vH + rH * 1.55);
+        c.beginPath(); c.arc(ix, yH + .005, .022, 0, Math.PI * 2); c.fillStyle = '#ff9a2e'; c.fill();
+        c.beginPath(); c.arc(ix - .006, yH + .011, .008, 0, Math.PI * 2); c.fillStyle = 'rgba(255,255,255,.7)'; c.fill();
+      } else {
+        c.beginPath(); c.arc(lx, yH, rH * 1.26, 0, Math.PI * 2); c.fillStyle = '#4a2026'; c.fill();
+        const lg = c.createRadialGradient(lx - rH * .2, yH + rH * .25, rH * .08, lx, yH, rH * .92);
+        lg.addColorStop(0, '#ffd0b8'); lg.addColorStop(.42, '#ff5b5b'); lg.addColorStop(1, '#b3162c');
+        c.beginPath(); c.arc(lx, yH, rH * .92, 0, Math.PI * 2); c.fillStyle = lg; c.fill();
+        c.beginPath(); c.arc(lx - rH * .28, yH + rH * .3, rH * .2, 0, Math.PI * 2); c.fillStyle = 'rgba(255,255,255,.78)'; c.fill();
+      }
+    }
+    for (const s of [-1, 1]) {
+      const tx = mid + s * (sp.b - .155);
+      roundRect(c, tx - .062, .008, .124, .155, .05);
+      c.fillStyle = '#0d131a'; c.fill();
+    }
+    const bw = W - .24, bx = .12, by = .108, bh = .088;
+    roundRect(c, bx, by, bw, bh, .04);
+    const bg = c.createLinearGradient(0, by, 0, by + bh);
+    bg.addColorStop(0, '#1c242e'); bg.addColorStop(.55, '#3d4a5a'); bg.addColorStop(1, '#6b7c90');
+    c.fillStyle = bg; c.fill();
+    c.strokeStyle = 'rgba(6,12,20,.55)'; c.lineWidth = .014; c.stroke();
+    roundRect(c, bx + .05, by + bh - .026, bw - .1, .012, .006); c.fillStyle = 'rgba(255,255,255,.28)'; c.fill();
+    roundRect(c, mid - .105, by + .014, .21, .052, .014); c.fillStyle = '#f7f2df'; c.fill();
+    c.strokeStyle = 'rgba(20,30,44,.35)'; c.lineWidth = .01; c.stroke();
+    c.fillStyle = 'rgba(30,42,58,.65)';
+    for (let i = 0; i < 3; i++) { roundRect(c, mid - .066 + i * .05, by + .031, .032, .018, .006); c.fill(); }
+    if (opts.rusty) {
+      const rnd = mulberry32((opts.seed || 3) * 41 + 7);
+      for (let i = 0; i < 2; i++) {
+        c.beginPath(); c.ellipse(.12 + rnd() * (W - .24), .17 + rnd() * .15, .035 + rnd() * .03, .022 + rnd() * .02, rnd() * 3, 0, Math.PI * 2);
+        c.fillStyle = 'rgba(92,46,16,.24)'; c.fill();
+      }
+    }
+  });
+}
+
+/* the whole toy vehicle model (shared by the game and the title-screen traffic) */
+function drawToyVehicle(c, cx, cz, ax, sp, pal, opts = {}) {
+  const rusty = !!opts.rusty, locked = !!opts.locked;
+  let bodyCol = pal.body;
+  if (rusty) bodyCol = mixHex(pal.body, '#8a4d20', .34);
+  if (locked) bodyCol = mixHex(bodyCol, '#0b1620', .42);
+  let lightCol = rusty ? mixHex(pal.light, '#8a4d20', .28) : pal.light;
+  if (locked) lightCol = mixHex(lightCol, '#16283a', .38);
+  const darkCol = rusty ? mixHex(pal.dark, '#5a2d10', .35) : pal.dark;
+
+  const shadowPts = rrLoopPts(sp.a + .1, sp.b + .1, sp.r + .08, 3).map(([u, v]) =>
+    projectWorld(cx + .14 + ax.lx * u + ax.wx * v, .005, cz - .12 + ax.lz * u + ax.wz * v));
+  fillPoly(c, shadowPts, 'rgba(4,10,18,.36)');
+  const sh2 = rrLoopPts(sp.a, sp.b, sp.r, 3).map(([u, v]) =>
+    projectWorld(cx + .12 + ax.lx * u + ax.wx * v, .007, cz - .1 + ax.lz * u + ax.wz * v));
+  fillPoly(c, sh2, 'rgba(4,10,18,.18)');
+
+  drawToyWalls(c, cx, cz, ax, sp, bodyCol, darkCol);
+  for (const side of [-1, 1]) {
+    if (faceTowardCam(cx, cz, ax, 0, side, sp.b)) drawToySide(c, cx, cz, ax, sp, side, opts);
+  }
+  if (faceTowardCam(cx, cz, ax, 1, 0, sp.a)) drawToyEnd(c, cx, cz, ax, sp, true, opts);
+  if (faceTowardCam(cx, cz, ax, -1, 0, sp.a)) drawToyEnd(c, cx, cz, ax, sp, false, opts);
+  drawToyTop(c, cx, cz, ax, sp, bodyCol, lightCol, opts);
+
+  if (locked) {
+    withTopPlane(c, cx, cz, ax, sp, () => {
+      const W = sp.a * 2, H = sp.b * 2, pad = .065;
+      c.save();
+      roundRect(c, pad, pad, W - pad * 2, H - pad * 2, Math.max(.05, sp.r - .04));
+      c.clip();
+      c.lineCap = 'round';
+      for (const s of [-1, 1]) {
+        c.save();
+        c.translate(W / 2, H / 2); c.rotate(s * .58);
+        roundRect(c, -W * .7, -.036, W * 1.4, .072, .02);
+        c.fillStyle = 'rgba(16,24,36,.58)'; c.fill();
+        c.strokeStyle = 'rgba(255,214,110,.55)'; c.lineWidth = .014; c.stroke();
+        c.restore();
+      }
+      c.restore();
+    });
+  }
+
+  if (opts.arrow) {
+    const s = Math.min(.4, sp.lenU * .3);
+    const arrowPts = (k, y, ox = 0, oz = 0) => ARROW_LOCAL.map(([lu, lv]) => {
+      const u = lu * s * k, v = lv * s * k;
+      return projectWorld(cx + ox + ax.lx * u + ax.wx * v, y, cz + oz + ax.lz * u + ax.wz * v);
+    });
+    fillPoly(c, arrowPts(1.08, sp.topY + .006, ax.lx * .035, ax.lz * .035), 'rgba(8,18,34,.30)');
+    fillPoly(c, arrowPts(1, sp.topY + .009), 'rgba(255,255,255,.97)', 'rgba(18,32,54,.30)', 1);
+  }
+}
+
 function drawCar3D(c, car, opts = {}) {
   const w = carWorldNow(car);
   const g = w.g, ax = g.ax;
   const cx = w.x, cz = w.z;
   const pal = car.gold ? GOLD_COLOR : CAR_COLORS[car.color] || CAR_COLORS[0];
-  const lenU = g.lenU, widU = g.widU;
   const rusty = !!opts.rusty, locked = !!opts.locked;
-  let bodyCol = pal.body;
-  if (rusty) bodyCol = mixHex(pal.body, '#8a4d20', .38);
-  if (locked) bodyCol = mixHex(bodyCol, '#0b1620', .34);
-  const topCol = rusty ? mixHex(pal.light, '#8a4d20', .3) : pal.light;
+  const sp = g;
 
-  const L = (u, v) => ({ x: cx + ax.lx * u + ax.wx * v, z: cz + ax.lz * u + ax.wz * v });
-  const box = (u, v, len, wid, y0, y1, col, o) => {
-    const q = L(u, v);
-    return drawBox3D(c, q.x, q.z, len, wid, y0, y1, ax, col, o || {});
-  };
-
-  /* ground shadow (light comes from the upper left) */
-  fillPoly(c, groundQuadAt(cx + .14, cz - .1, lenU * 1.06, widU * 1.1, ax, .004), 'rgba(0,0,0,.34)');
-
-  /* wheels */
-  const wheelU = lenU < 1.25 ? [0] : [-(lenU / 2 - .24), (lenU / 2 - .24)];
-  for (const u of wheelU) for (const v of [-(widU / 2 - .02), (widU / 2 - .02)]) {
-    box(u, v, .3, .18, 0, .14, '#151b21');
-  }
-
-  /* chassis */
-  box(0, 0, lenU, widU, g.bodyY0, g.bodyY1, bodyCol, { topColor: topCol, edge: 'rgba(0,0,0,.22)', edgeW: 1 });
-
-  /* cabin / cargo deck */
-  let deckY = g.bodyY1, cabU = 0, cabLen = 0;
-  if (g.truck) {
-    const cargoLen = lenU * (g.double ? .68 : .56), cabBox = lenU * .3;
-    const cargoU = -(lenU / 2 - cargoLen / 2), cabBoxU = (lenU / 2 - cabBox / 2);
-    const cargoH = g.double ? .58 : .42;
-    box(cargoU, 0, cargoLen, widU * .94, g.bodyY1, g.bodyY1 + cargoH, mixHex(pal.dark, '#ffffff', .06), { topColor: mixHex(pal.light, '#ffffff', .12), edge: 'rgba(0,0,0,.2)' });
-    box(cabBoxU, 0, cabBox, widU * .88, g.bodyY1, g.bodyY1 + .34, '#3d647c', { topColor: '#8ec3d8' });
-    box(cabBoxU, 0, cabBox * .9, widU * .82, g.bodyY1 + .34, g.bodyY1 + .39, topCol);
-    deckY = g.bodyY1 + cargoH;
-    cabU = cargoU; cabLen = cargoLen;
-  } else {
-    cabLen = Math.max(.46, Math.min(lenU * .64, 1.02));
-    cabU = lenU * .04;
-    box(cabU, 0, cabLen, widU * .82, g.bodyY1, g.bodyY1 + .16, '#33586e', { topColor: '#9ccfe4' });
-    box(cabU, 0, cabLen * .9, widU * .76, g.bodyY1 + .16, g.bodyY1 + .21, topCol);
-    deckY = g.bodyY1 + .21;
-  }
-
-  /* lamps */
-  const frontU = lenU / 2 - .035;
-  for (const v of [-.21, .21]) {
-    box(frontU, v, .07, .15, g.bodyY0 + .05, g.bodyY0 + .13, '#fff4c0');
-    box(-frontU, v, .07, .15, g.bodyY0 + .05, g.bodyY0 + .13, '#ff5a52');
-  }
-
-  /* direction arrow painted on the roof */
-  const s = Math.min(.46, lenU * .3);
-  const arrowLocal = [[-.5, -.17], [.06, -.17], [.06, -.4], [.52, 0], [.06, .4], [.06, .17], [-.5, .17]];
-  const arrowPts = (k, y) => arrowLocal.map(([u, v]) => {
-    const q = L(cabU + u * s * k, v * s * k);
-    return projectWorld(q.x, y, q.z);
+  drawToyVehicle(c, cx, cz, ax, sp, pal, {
+    rusty, locked, seed: opts.seed, arrow: true,
   });
-  fillPoly(c, arrowPts(1.14, deckY + .004), 'rgba(0,0,0,.3)');
-  fillPoly(c, arrowPts(1, deckY + .012), 'rgba(255,255,255,.95)');
 
   /* silhouette for badges / outlines */
   const hull = carSilhouette(car);
@@ -1186,7 +1513,7 @@ function drawCar3D(c, car, opts = {}) {
   const midX = (minX + maxX) / 2;
 
   /* colour symbol badge floating above the vehicle */
-  const bp = projectWorld(cx + ax.lx * (-lenU * .2), deckY + .3, cz + ax.lz * (-lenU * .2));
+  const bp = projectWorld(cx + ax.lx * (-sp.a * .76), sp.topY + .17, cz + ax.lz * (-sp.a * .76));
   if (bp && !opts.noSymbol) {
     const r = Math.max(4.6, CAM.pxUnit * .115);
     c.save();
@@ -1263,25 +1590,39 @@ function drawCar3D(c, car, opts = {}) {
     c.restore();
   }
 
-  /* riders inside the cabin */
+  /* riders waving from the roof as the vehicle leaves */
   if (opts.riders) {
-    const rp = projectWorld(cx + ax.lx * cabU, deckY + .1, cz + ax.lz * cabU);
+    const rp = projectWorld(cx + ax.lx * (-sp.a * .18), sp.topY + .085, cz + ax.lz * (-sp.a * .18));
     if (rp) {
       const rpal = opts.ridersColor === 6 ? GOLD_COLOR : CAR_COLORS[opts.ridersColor] || CAR_COLORS[0];
       const n = Math.min(6, opts.riders);
-      const rr = Math.max(1.4, CAM.pxUnit * .045);
-      const step = rr * 2.2;
+      const rr = Math.max(2.2, CAM.pxUnit * .066);
+      const step = rr * 2.15;
       c.save();
-      c.globalAlpha = (opts.riderAlpha ?? 1) * .95;
+      c.globalAlpha = (opts.riderAlpha ?? 1) * .96;
       for (let i = 0; i < n; i++) {
         const px = rp.x - (n - 1) * step / 2 + i * step;
-        c.fillStyle = '#f2d2b0';
-        c.beginPath(); c.arc(px, rp.y, rr, 0, Math.PI * 2); c.fill();
-        c.fillStyle = rpal.body;
-        c.beginPath(); c.arc(px, rp.y + rr * .9, rr * .8, 0, Math.PI * 2); c.fill();
+        const bob = Math.sin(now * 9 + i * 1.3) * rr * .16;
+        const py = rp.y + bob;
+        /* tiny body */
+        c.fillStyle = 'rgba(8,20,28,.35)';
+        c.beginPath(); c.ellipse(px, py + rr * 1.72, rr * .95, rr * .3, 0, 0, Math.PI * 2); c.fill();
+        const bg = c.createLinearGradient(px, py + rr * .2, px, py + rr * 1.6);
+        bg.addColorStop(0, rpal.light); bg.addColorStop(1, rpal.body);
+        roundRect(c, px - rr * .78, py + rr * .32, rr * 1.56, rr * 1.36, rr * .62);
+        c.fillStyle = bg; c.fill();
+        c.strokeStyle = 'rgba(8,20,28,.35)'; c.lineWidth = Math.max(1, rr * .14); c.stroke();
+        /* round head */
+        const hg = c.createRadialGradient(px - rr * .28, py - rr * .3, rr * .1, px, py, rr * .92);
+        hg.addColorStop(0, '#fff1e0'); hg.addColorStop(.65, '#f3c9a4'); hg.addColorStop(1, '#d99a73');
+        c.beginPath(); c.arc(px, py, rr * .86, 0, Math.PI * 2); c.fillStyle = hg; c.fill();
+        c.strokeStyle = 'rgba(8,20,28,.4)'; c.lineWidth = Math.max(1, rr * .14); c.stroke();
+        /* hair cap */
+        c.beginPath(); c.arc(px, py, rr * .82, Math.PI * 1.04, Math.PI * 1.96); c.closePath();
+        c.fillStyle = mixHex(rpal.dark, '#3a2415', .35); c.fill();
         if (opts.ridersVip) {
-          c.strokeStyle = '#ffd66e'; c.lineWidth = Math.max(.8, rr * .35);
-          c.beginPath(); c.arc(px, rp.y, rr * 1.5, 0, Math.PI * 2); c.stroke();
+          c.strokeStyle = '#ffd66e'; c.lineWidth = Math.max(1.2, rr * .28);
+          c.beginPath(); c.arc(px, py, rr * 1.35, 0, Math.PI * 2); c.stroke();
         }
       }
       c.restore();
@@ -1506,12 +1847,14 @@ function setupTitleCam(W, H, roadY) {
 }
 function initDemo() {
   demo = { cars: [], t: 0, W: titleView.w || window.innerWidth, H: titleView.h || window.innerHeight };
-  const n = 6;
-  for (let i = 0; i < n; i++) {
-    demo.cars.push({
-      x: rand(-14, 14), lane: i % 2, speed: (i % 2 ? -1 : 1) * rand(3.4, 6.4),
-      color: pick([0, 1, 2, 3, 4, 5]), len: i === 2 ? 3 : 2, seed: i * 13 + 7,
-    });
+  const kinds = [{ len: 2 }, { len: 2 }, { len: 3, double: true }, { len: 2 }, { len: 2 }, { len: 3 }];
+  for (let i = 0; i < kinds.length; i++) {
+    const lane = i % 2, k = i >> 1;
+    const x = (lane === 0 ? -15 + k * 10 : 15 - k * 10) + rand(-1.1, 1.1);
+    demo.cars.push(Object.assign({
+      x, lane, speed: (lane === 0 ? 1 : -1) * rand(3.6, 5.8),
+      color: pick([0, 1, 2, 3, 4, 5]), seed: i * 13 + 7,
+    }, kinds[i]));
   }
 }
 function updateDemo(dt) {
@@ -1552,25 +1895,8 @@ function drawTitleCar3D(c, car) {
   const ax = car.speed > 0 ? CAR_AXIS[1] : CAR_AXIS[3];
   const z = car.lane ? -.85 : .85;
   const pal = CAR_COLORS[car.color] || CAR_COLORS[0];
-  const lenU = Math.max(.9, car.len - .16), widU = .74;
-  const x = car.x;
-  const truck = car.len >= 3;
-  fillPoly(c, groundQuadAt(x + .1, z - .08, lenU * 1.06, widU * 1.12, ax, .006), 'rgba(0,0,0,.36)');
-  const wheelU = lenU < 1.25 ? [0] : [-(lenU / 2 - .24), (lenU / 2 - .24)];
-  for (const u of wheelU) for (const v of [-(widU / 2 - .02), (widU / 2 - .02)]) {
-    drawBox3D(c, x + ax.lx * u + ax.wx * v, z + ax.lz * u + ax.wz * v, .3, .18, 0, .14, ax, '#151b21');
-  }
-  drawBox3D(c, x, z, lenU, widU, .09, truck ? .34 : .31, ax, pal.body, { topColor: pal.light, edge: 'rgba(0,0,0,.22)' });
-  if (truck) {
-    drawBox3D(c, x + ax.lx * (-lenU * .12), z, lenU * .56, widU * .94, .34, .74, ax, pal.dark, { topColor: pal.light });
-    drawBox3D(c, x + ax.lx * (lenU * .34), z, lenU * .3, widU * .88, .34, .66, ax, '#3d647c', { topColor: '#8ec3d8' });
-  } else {
-    drawBox3D(c, x, z, lenU * .56, widU * .8, .31, .47, ax, '#33586e', { topColor: '#9ccfe4' });
-    drawBox3D(c, x, z, lenU * .5, widU * .74, .47, .52, ax, pal.light);
-  }
-  const front = car.speed > 0 ? 1 : -1;
-  drawBox3D(c, x + ax.lx * front * (lenU / 2 - .03), z + ax.lz * front * (lenU / 2 - .03), .07, .15, .16, .24, ax, '#fff4c0');
-  drawBox3D(c, x - ax.lx * front * (lenU / 2 - .03), z - ax.lz * front * (lenU / 2 - .03), .07, .15, .16, .24, ax, '#ff5a52');
+  const sp = vehicleSpec(car.len, !!car.double);
+  drawToyVehicle(c, car.x, z, ax, sp, pal, { seed: car.seed });
 }
 function drawTitleDemo() {
   const W = titleView.w, H = titleView.h;
@@ -1598,13 +1924,13 @@ function drawTitleDemo() {
   const savedCam = Object.assign({}, CAM);
   setupTitleCam(W, H, H * .76);
   drawTitleRoad(tctx, W, H, H * .76);
-  for (const car of demo.cars) drawTitleCar3D(tctx, car);
+  const laneOrder = demo.cars.slice().sort((a, b) => (a.lane ? 0 : 1) - (b.lane ? 0 : 1));
+  for (const car of laneOrder) drawTitleCar3D(tctx, car);
   tctx.save(); tctx.globalCompositeOperation = 'lighter';
   for (const car of demo.cars) {
-    if (car.speed <= 0) continue;
-    const ax = CAR_AXIS[1], z = car.lane ? -.85 : .85;
-    const lenU = Math.max(.9, car.len - .16);
-    const p = projectWorld(car.x + ax.lx * (lenU / 2 + .1), .2, z);
+    const ax = car.speed > 0 ? CAR_AXIS[1] : CAR_AXIS[3], z = car.lane ? -.85 : .85;
+    const sp = vehicleSpec(car.len, !!car.double);
+    const p = projectWorld(car.x + ax.lx * (sp.a + .08), sp.headY, z + ax.lz * (sp.a + .08));
     if (!p) continue;
     const r = titleScale(H) * 1.6;
     const g = tctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
